@@ -1,0 +1,157 @@
+import AVFoundation
+import Foundation
+
+struct LiveDevice: Decodable, Identifiable, Equatable {
+    let id: String
+    let device: String
+    let label: String
+    let ready: Bool
+    let acoustic: Bool
+    let route: Double?
+    var code: String { String(device.suffix(6)).uppercased() }
+}
+
+final class LiveRelay {
+    private let handle: UInt64
+
+    init(delay: Double) throws {
+        handle = LanRTCStart(UInt32(delay.rounded()))
+        if handle == 0 { throw AudioFailure("Could not open the live audio port") }
+    }
+
+    deinit { stop() }
+    func stop() { LanRTCStop(handle) }
+
+    func write(_ bytes: UnsafeRawPointer, count: Int, at time: Double, probe: UInt64) {
+        LanRTCWrite(handle, bytes.assumingMemoryBound(to: UInt8.self), Int32(count), time, probe)
+    }
+
+    func offer(_ sdp: String, remote: String, device: String, label: String, route: Double?) -> (id: UInt64, sdp: String)? {
+        var answer: UnsafeMutablePointer<CChar>?
+        let id = LanRTCOffer(handle, sdp, remote, device, label, route ?? .nan, &answer)
+        guard id != 0, let answer else { return nil }
+        defer { free(answer) }
+        return (id, String(cString: answer))
+    }
+
+    func timing(id: UInt64, remote: String, path: Double?, kind: Int, correction: Int) -> Data? {
+        guard let report = LanRTCTiming(handle, id, remote, path ?? .nan, Int32(kind), Int32(correction)) else { return nil }
+        defer { free(report) }
+        return Data(bytes: report, count: strlen(report))
+    }
+
+    var devices: [LiveDevice] {
+        guard let list = LanRTCDevices(handle) else { return [] }
+        defer { free(list) }
+        let data = Data(bytes: list, count: strlen(list))
+        return (try? JSONDecoder().decode([LiveDevice].self, from: data)) ?? []
+    }
+
+    func beginProbe(id: UInt64) -> Double? {
+        let lag = LanRTCProbeStart(handle, id)
+        return lag >= 0 ? Double(lag) : nil
+    }
+    func endProbe(id: UInt64) { LanRTCProbeEnd(handle, id) }
+
+    func align(id: UInt64, route: Double?, delay: Double) -> Bool {
+        LanRTCAlign(handle, id, route ?? .nan, Int32(delay.rounded())) == 1
+    }
+
+    func remove(id: UInt64, remote: String) { LanRTCRemove(handle, id, remote) }
+    var count: Int { Int(LanRTCCount(handle)) }
+}
+
+final class LiveEncoder {
+    private let queue = DispatchQueue(label: "lancast.opus", qos: .userInitiated)
+    private let lock = NSLock()
+    private let relay: LiveRelay
+    private let converter: AVAudioConverter
+    private let pcm: AVAudioPCMBuffer
+    private let opus: AVAudioCompressedBuffer
+    private let rate: Double
+    private let lookahead: Double
+    private var pending = 0
+    private var fill = 0
+    private var phase = 0.0
+    private var frameSize = 0
+    private var packetTime = 0.0
+    private var expectedTime: Double?
+    private var probeID: UInt64 = 0
+
+    init(relay: LiveRelay, format: AVAudioFormat) throws {
+        self.relay = relay
+        rate = format.sampleRate
+        // This matches the 10 ms slots in the relay's capture history.
+        var description = AudioStreamBasicDescription(mSampleRate: 48_000, mFormatID: kAudioFormatOpus,
+            mFormatFlags: 0, mBytesPerPacket: 0, mFramesPerPacket: 480, mBytesPerFrame: 0, mChannelsPerFrame: 2,
+            mBitsPerChannel: 0, mReserved: 0)
+        guard let compressed = AVAudioFormat(streamDescription: &description),
+              let converter = AVAudioConverter(from: format, to: compressed), converter.maximumOutputPacketSize > 0,
+              let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(ceil(rate / 100))) else {
+            throw AudioFailure("Could not create the live Opus encoder")
+        }
+        converter.primeMethod = .none
+        converter.bitRate = 160_000
+        self.converter = converter
+        self.pcm = pcm
+        opus = AVAudioCompressedBuffer(format: compressed, packetCapacity: 1, maximumPacketSize: converter.maximumOutputPacketSize)
+        lookahead = Double(converter.primeInfo.leadingFrames) / 48
+    }
+
+    func append(_ samples: [Float], at time: Double, probe: UInt64 = 0) {
+        lock.lock()
+        guard pending < 16 else { lock.unlock(); return }
+        pending += 1
+        lock.unlock()
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.encode(samples, at: time, probe: probe)
+            self.lock.lock(); self.pending -= 1; self.lock.unlock()
+        }
+    }
+
+    private func encode(_ samples: [Float], at time: Double, probe: UInt64) {
+        guard let channels = pcm.floatChannelData else { return }
+        let frames = samples.count / 2
+        if probe != probeID || (expectedTime.map { abs($0 - time) > 3 } ?? false) {
+            converter.reset()
+            fill = 0; phase = 0
+        }
+        probeID = probe
+        expectedTime = time + Double(frames) * 1000 / rate
+        for i in 0..<frames {
+            if fill == 0 {
+                let exact = rate / 100 + phase
+                frameSize = Int(exact.rounded(.down))
+                phase = exact - Double(frameSize)
+                packetTime = time + Double(i) * 1000 / rate
+            }
+            channels[0][fill] = samples[i * 2]
+            channels[1][fill] = samples[i * 2 + 1]
+            fill += 1
+            if fill == frameSize {
+                sendPacket()
+                fill = 0
+            }
+        }
+    }
+
+    private func sendPacket() {
+        pcm.frameLength = AVAudioFrameCount(frameSize)
+        opus.packetCount = 0
+        opus.byteLength = 0
+        var supplied = false
+        var error: NSError?
+        let result = converter.convert(to: opus, error: &error) { [pcm] _, status in
+            if supplied { status.pointee = .noDataNow; return nil }
+            supplied = true
+            status.pointee = .haveData
+            return pcm
+        }
+        if result != .error && opus.packetCount == 1 && opus.byteLength > 0 {
+            relay.write(opus.data, count: Int(opus.byteLength), at: packetTime - lookahead, probe: probeID)
+        }
+    }
+
+    func stop() { queue.sync {} }
+}

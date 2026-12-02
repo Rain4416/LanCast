@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="apple-touch-icon" href="cover.png">
+<link rel="icon" href="cover.png" type="image/png">
+<title>LanCast · 正在播放</title>
+<style>
+:root { color-scheme:dark; --tone:154 29% 18%; --accent:153 72% 77%; --muted:#e3eae5b0; --line:#effff021 }
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { min-height:100vh; margin:0; color:#f7faf8; background:linear-gradient(140deg,hsl(var(--tone)),#101413 75%); font:16px Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif }
+button, input { font:inherit }
+button { border:0; border-radius:7px; color:inherit; background:transparent; cursor:pointer }
+button:disabled { opacity:.35; cursor:default }
+button:focus-visible,input:focus-visible,summary:focus-visible { outline:2px solid hsl(var(--accent)); outline-offset:3px }
+button:hover:not(:disabled) { background:#f5fff014 }
+svg { width:22px; height:22px; display:block }
+header { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:16px max(22px,calc((100% - 1120px)/2)); border-bottom:1px solid var(--line) }
+.brand,.header-right { display:flex; align-items:center; gap:10px; min-width:0 }
+.brand { font-weight:700; overflow-wrap:anywhere }
+.brand img { width:27px; height:27px; border-radius:5px }
+.header-right { gap:16px; flex:none }
+#status { color:var(--muted); font-size:13px; margin:0 }
+.listening-controls { display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:14px; min-height:48px; margin-top:16px }
+#listen { border:1px solid hsl(var(--accent)); background:hsl(var(--accent)); color:#152018; padding:0 14px; min-width:108px; min-height:46px; font-size:15px; font-weight:750; white-space:nowrap }
+#listen:hover:not(:disabled) { background:#f7fff6 }
+#listen[data-listening] { background:transparent; color:hsl(var(--accent)) }
+#listen[data-listening]:hover:not(:disabled) { background:#f6fff014 }
+.listen-modes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:3px; min-inline-size:0; max-width:230px; margin:10px 0 0; padding:3px; border:1px solid var(--line); border-radius:7px; }
+.listen-modes label { position:relative; min-width:0; cursor:pointer; }
+.listen-modes input { position:absolute; opacity:0; }
+.listen-modes span { display:grid; min-height:40px; place-items:center; padding:0 6px; border-radius:5px; text-align:center; font-size:13px; color:var(--muted); }
+.listen-modes input:checked + span { background:hsl(var(--accent) / .15); color:hsl(var(--accent)); font-weight:700; }
+.listen-modes input:focus-visible + span { outline:2px solid hsl(var(--accent)); }
+main { width:min(1120px,calc(100% - 44px)); margin:0 auto }
+.stage { display:grid; grid-template-columns:minmax(0,380px) minmax(0,1fr); gap:clamp(34px,8%,100px); padding:40px 0 25px }
+.record { min-width:0 }
+.art { display:block; width:100%; height:auto; aspect-ratio:1; object-fit:cover; border-radius:8px; box-shadow:0 24px 65px #060a0973; background:#13201a }
+.identity { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:12px; margin-top:27px }
+h1 { margin:0; font-size:25px; font-weight:750; overflow-wrap:anywhere }
+#byline { color:var(--muted); margin:5px 0 0; overflow-wrap:anywhere }
+.progress { margin-top:20px }
+input[type=range] { display:block; width:100%; margin:0; accent-color:hsl(var(--accent)); min-width:0; cursor:pointer }
+input:disabled { opacity:.45; cursor:default }
+.time { display:flex; justify-content:space-between; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; margin-top:5px }
+.transport { display:grid; grid-template-columns:repeat(5,44px); justify-content:space-between; align-items:center; max-width:380px; margin:12px auto 0 }
+.icon { display:grid; place-items:center; width:40px; height:40px; position:relative; padding:0 }
+.icon[aria-pressed=true] { color:hsl(var(--accent)); background:#f6fff010 }
+#play { width:44px; height:44px; border-radius:50%; background:hsl(var(--accent)); color:#122519 }
+#play:hover:not(:disabled) { background:#f7fff6 }
+#repeat[data-repeat=one]::after { content:"1"; position:absolute; bottom:0; right:2px; font-size:10px }
+.words { min-width:0; border-left:1px solid var(--line); padding-left:34px }
+.words-top { display:flex; align-items:center; justify-content:space-between; min-height:36px; gap:10px }
+.words h2 { font-size:15px; margin:0 }
+.lyrics-tools { display:flex; align-items:center; justify-content:flex-end; gap:8px }
+.words-top span { color:var(--muted); font-size:12px; text-align:right }
+#follow-lyrics { white-space:nowrap; padding:5px 7px; font-size:12px; color:hsl(var(--accent)); border:1px solid var(--line) }
+#lyrics { --lyrics-height:460px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; height:var(--lyrics-height); padding:12px 15px 12px 0; margin-top:12px }
+#lyrics[data-mode=timed] { padding-block:calc(var(--lyrics-height) * .44) calc(var(--lyrics-height) * .56) }
+#lyrics p { margin:11px 0; color:var(--muted) }
+.lyric { display:block; width:100%; text-align:left; margin:0 0 12px; padding:5px 0; line-height:1.4; font-size:27px; font-weight:720; color:#effaf29b; overflow-wrap:anywhere; transition:color .2s ease }
+button.lyric:disabled { opacity:1; cursor:default }
+.lyric.current { color:#fff; text-shadow:0 0 28px hsl(var(--accent) / .32) }
+#lyrics[data-mode=timed] .lyric:not(.current) { color:#effaf265 }
+.lyric.current .word { color:#effaf29b }
+.lyric.current .word.sung { color:white }
+.sound { padding:16px 0; border-top:1px solid var(--line); display:flex; flex-wrap:wrap; gap:14px 30px; align-items:center; justify-content:space-between }
+.volume { grid-column:2; display:grid; grid-template-columns:34px minmax(0,1fr) 38px; align-items:center; gap:1px 6px; min-width:0; color:var(--muted); font-size:13px }
+.volume .icon { grid-row:1 / 3; width:34px; height:44px }
+.volume label { white-space:nowrap }
+.volume output { text-align:right; font-variant-numeric:tabular-nums }
+.volume input { grid-column:2 / 4; min-height:22px }
+summary { cursor:pointer; font-size:13px; color:var(--muted) }
+details { max-width:100%; min-width:0 }
+.diag { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 15px; color:var(--muted); font-size:13px; margin:12px 0 }
+.diag dd { margin:0 }
+#adjust { grid-column:1/-1 }
+#notice { color:hsl(var(--accent)); font-size:13px; margin:12px 0 0; overflow-wrap:anywhere }
+@media (max-width:720px) {
+    header { padding:12px 16px }
+    .header-right { gap:9px }
+    #status { max-width:145px }
+    main { width:min(440px,calc(100% - 36px)) }
+    .stage { display:flex; flex-direction:column; gap:22px; padding:24px 0 20px }
+    .art { width:min(100%,270px); margin:0 auto }
+    .identity { margin-top:18px }
+    .words { border-left:0; border-top:1px solid var(--line); padding:12px 0 0 }
+    #lyrics { --lyrics-height:245px; margin-top:0 }
+    .lyric { font-size:21px; margin-bottom:9px }
+    .sound { gap:12px }
+}
+@media (prefers-reduced-motion:reduce) { * { scroll-behavior:auto !important } }
+</style>
+<header>
+    <div class="brand"><img src="cover.png" alt=""><span id="room-name">LanCast</span></div>
+    <div class="header-right"><p id="status" role="status">等待收听</p></div>
+</header>
+<main>
+<audio id="live-audio" preload="none" playsinline></audio>
+<div class="stage">
+    <section class="record" aria-label="正在播放">
+        <img class="art" id="artwork" src="cover.png" alt="LanCast 封面" width="1024" height="1024">
+        <div class="identity">
+            <div><h1 id="track">Mac 系统音频</h1><p id="byline"></p></div>
+            <button class="icon" id="favorite" data-icon="heart" aria-label="喜爱" title="喜爱" aria-pressed="false" disabled></button>
+        </div>
+        <div class="progress">
+            <input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="播放进度" disabled>
+            <div class="time"><span id="elapsed">0:00</span><span id="remaining">0:00</span></div>
+        </div>
+        <div class="transport">
+            <button class="icon" id="shuffle" data-icon="shuffle" aria-label="随机播放" title="随机播放" aria-pressed="false" disabled></button>
+            <button class="icon" id="previous" data-icon="previous" aria-label="上一首" title="上一首" disabled></button>
+            <button class="icon" id="play" data-icon="play" aria-label="播放" title="播放" disabled></button>
+            <button class="icon" id="next" data-icon="next" aria-label="下一首" title="下一首" disabled></button>
+            <button class="icon" id="repeat" data-icon="repeat" aria-label="循环播放" title="循环播放" aria-pressed="false" disabled></button>
+        </div>
+        <div class="listening-controls">
+            <button id="listen">开始收听</button>
+            <div class="volume">
+                <button id="mute" class="icon" data-icon="volume" aria-pressed="false" aria-label="全部静音" title="全部静音" disabled></button>
+                <label for="volume">总音量</label><output id="volume-value" for="volume">100%</output><input id="volume" type="range" min="0" max="100" step="1" value="100" disabled>
+            </div>
+        </div>
+        <fieldset class="listen-modes" id="listen-modes" aria-label="收听模式">
+            <label title="支持切换应用或锁屏收听"><input type="radio" name="listen-mode" id="background" value="live" autocomplete="off" checked><span>后台模式</span></label>
+            <label title="留在此网页时同步收听"><input type="radio" name="listen-mode" id="foreground" value="sync" autocomplete="off"><span>前台模式</span></label>
+        </fieldset>
+        <p id="notice" role="status" hidden></p>
+    </section>
+    <section class="words" aria-labelledby="lyrics-heading">
+        <div class="words-top">
+            <h2 id="lyrics-heading">歌词</h2>
+            <div class="lyrics-tools"><span id="lyrics-source"></span><button id="follow-lyrics" hidden>继续跟随</button></div>
+        </div>
+        <div id="lyrics"><p>暂无歌词</p></div>
+    </section>
+</div>
+<div class="sound">
+    <details id="sound-settings">
+        <summary>同步设置</summary>
+        <dl class="diag">
+            <dt id="device-code-label">设备识别码</dt><dd id="device-code">--</dd>
+            <dt id="acoustic-state-label">实测出声</dt><dd id="acoustic-state">未收听</dd>
+            <dt id="adjust-label"><label for="adjust">手动补偿</label></dt><dd id="adjust-readout"><output id="value" for="adjust">0 ms</output></dd>
+            <input id="adjust" type="range" min="-150" max="150" step="1" value="0">
+            <dt id="lyrics-adjust-label" hidden><label for="lyrics-adjust">歌词校准</label></dt>
+            <dd id="lyrics-adjust-readout" hidden><output id="lyrics-adjust-value" for="lyrics-adjust">0 ms</output></dd>
+            <input id="lyrics-adjust" type="range" min="-3000" max="3000" step="100" value="0" style="grid-column:1/-1" hidden>
+            <dt id="rtt-label">网络往返</dt><dd id="rtt">--</dd>
+            <dt id="buffered-label">预计播放延迟</dt><dd id="buffered">--</dd>
+            <dt id="sync-delta-label">与 Mac 的时间差（估算）</dt><dd id="sync-delta">--</dd>
+            <dt id="late-label" hidden>迟到音频包</dt><dd id="late" hidden>0</dd>
+        </dl>
+    </details>
+</div>
+</main>
+<script src="live.js" defer></script>
+<script src="player.js" defer></script>
+</html>

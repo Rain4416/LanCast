@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundleDisplayName</key><string>LanCast</string>
+    <key>CFBundleExecutable</key><string>LanCast</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIdentifier</key><string>local.lancast.broadcast</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>LanCast</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.3.3</string>
+    <key>CFBundleVersion</key><string>7</string>
+    <key>LSMinimumSystemVersion</key><string>14.4</string>
+    <key>NSAudioCaptureUsageDescription</key><string>LanCast 需要读取 Mac 播放的声音，才能广播到已加入的局域网设备。</string>
+    <key>NSMicrophoneUsageDescription</key><string>仅在你选择实测出声时，LanCast 用麦克风比较两台设备的测试音。录音不会保存或上传。</string>
+    <key>NSAppleEventsUsageDescription</key><string>LanCast 通过自动化读取音乐 App 的曲目和封面，并在启用遥控时同步播放操作。</string>
+    <key>NSLocalNetworkUsageDescription</key><string>LanCast 在局域网内向已加入的设备广播音频。</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>

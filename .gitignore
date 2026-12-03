@@ -3,3 +3,5 @@
 /node_modules/
 *.app/
 *.zip
+/ios/receiver-check
+xcuserdata/

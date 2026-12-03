@@ -4,6 +4,8 @@ LanCast 是参考 [DormCast 的使用流程](https://github.com/DrivingGodJ/Dorm
 
 [在 GitHub Releases 下载 Mac 安装包](https://github.com/Rain4416/LanCast/releases/latest)
 
+iPhone / iPad 也可使用[原生接收端预览版](ios/README.md)。它支持后台收听、断线重连和手动出声补偿，可通过 Xcode 安装。
+
 ## 开始播放
 
 1. 在 macOS 14.4 或更高版本打开 LanCast，按提示允许系统音频录制和本地网络访问。同一应用包支持 Apple Silicon 和 Intel Mac。若切换物理输出设备，按提示重开广播。
@@ -32,7 +34,7 @@ LanCast 是参考 [DormCast 的使用流程](https://github.com/DrivingGodJ/Dorm
 - 优先用 Mac「加载歌词」导入的 UTF-8 LRC 或 TXT。LRC 会随歌逐行高亮和滚动；带词时间戳的 LRC 可逐词跟随；TXT 只显示文字。允许遥控时可点歌词行跳转。导入的歌词在该场广播内按曲目保留。
 - 若音乐 App 不提供可读取的歌词，可勾选「从 LRCLIB 查找歌词」。开启后会向该服务发送当前歌名、歌手、专辑和时长。查到对应版本才会显示；未匹配时可导入 LRC。其他 App 的声音照常广播，但不提供它们的曲目信息和播放遥控。
 
-LanCast 目前使用浏览器接收，不含 DormCast 的 Windows/Android 原生接收器、原生房间列表或在线软件更新。网页和信令使用可信局域网内的 HTTP；默认音频使用 DTLS-SRTP，无外部 STUN/TURN。只把完整链接分享给可信的人，不要把服务端口映射到公网。
+Windows 和 Android 使用浏览器接收。网页和信令使用可信局域网内的 HTTP，默认网页音频使用 DTLS-SRTP，无外部 STUN/TURN。原生 iPhone / iPad 预览版使用局域网 WebSocket 接收 PCM 音频。只把完整链接分享给可信的人，不要把服务端口映射到公网。
 
 ## 构建与验证
 

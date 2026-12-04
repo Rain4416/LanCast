@@ -4,4 +4,8 @@
 *.app/
 *.zip
 /ios/receiver-check
+/android/build/
+*.apk
+*.p12
+*.jks
 xcuserdata/

@@ -11,6 +11,8 @@ targets:
       - Receiver.swift
       - Timeline.swift
       - Assets.xcassets
+      - path: NativePlayer.js
+        buildPhase: resources
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -25,6 +27,11 @@ targets:
       properties:
         CFBundleDisplayName: LanCast Receiver
         UILaunchScreen: {}
+        'UISupportedInterfaceOrientations~ipad':
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes: [audio]
         NSLocalNetworkUsageDescription: The receiver connects to your LanCast broadcaster on the local network.
         NSAppTransportSecurity:

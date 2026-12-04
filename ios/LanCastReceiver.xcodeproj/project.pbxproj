@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+        B44602C460A4B10000000004 /* NativePlayer.js in Resources */ = {isa = PBXBuildFile; fileRef = B44602C460A4B10000000005 /* NativePlayer.js */; };
 		B44602C460A4B10000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B44602C460A4B10000000002 /* Assets.xcassets */; };
 		534355ADB7202ECC4959B1CC /* Timeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7195E080999F6D70B73F98E2 /* Timeline.swift */; };
 		9DF62770562A2D41C6F39BF7 /* ReceiverApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 708F857D773A06A582658022 /* ReceiverApp.swift */; };
@@ -14,6 +15,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+        B44602C460A4B10000000005 /* NativePlayer.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = NativePlayer.js; sourceTree = "<group>"; };
 		B44602C460A4B10000000002 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		395368D0D4A533FD30C5EB9A /* Receiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Receiver.swift; sourceTree = "<group>"; };
 		411BAEBEC2EA6CBF875DB333 /* LanCastReceiver.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = LanCastReceiver.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -26,6 +28,7 @@
 			isa = PBXGroup;
 			children = (
 				B44602C460A4B10000000002 /* Assets.xcassets */,
+				B44602C460A4B10000000005 /* NativePlayer.js */,
 				395368D0D4A533FD30C5EB9A /* Receiver.swift */,
 				708F857D773A06A582658022 /* ReceiverApp.swift */,
 				7195E080999F6D70B73F98E2 /* Timeline.swift */,
@@ -98,6 +101,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B44602C460A4B10000000001 /* Assets.xcassets in Resources */,
+				B44602C460A4B10000000004 /* NativePlayer.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

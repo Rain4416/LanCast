@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 
 struct ReceiverLink {
+    let player: URL
     let clock: URL
     let stream: URL
 
@@ -12,6 +13,11 @@ struct ReceiverLink {
         let parts = url.path.split(separator: "/")
         guard parts.count == 1, parts[0].utf8.count == 64,
               parts[0].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        url.path = "/\(parts[0])/"
+        url.fragment = "control"
+        guard let player = url.url else { return nil }
+        self.player = player
+        url.fragment = nil
         url.path = "/\(parts[0])/clock"
         guard let clock = url.url else { return nil }
         self.clock = clock

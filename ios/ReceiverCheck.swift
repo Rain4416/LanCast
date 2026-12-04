@@ -12,11 +12,25 @@ private final class RenderCheck: @unchecked Sendable {
 
 @main struct ReceiverCheck {
     @MainActor static func main() async throws {
+        try testRoomLink()
         try testTimeline()
         try testShortGap()
         if CommandLine.arguments.count > 1 {
             guard let room = readLine(), let link = ReceiverLink(room) else { throw CheckError.condition("Missing room URL") }
             try await testStream(link, play: CommandLine.arguments.contains("--play"))
+        }
+    }
+
+    static func testRoomLink() throws {
+        let room = String(repeating: "a", count: 64)
+        let path = "/\(room)/"
+        guard let named = ReceiverLink("http://Mac-2.local:51942" + path),
+              named.player.absoluteString == "http://mac-2.local:51942" + path + "#control",
+              named.clock.absoluteString == "http://mac-2.local:51942" + path + "clock",
+              named.stream.absoluteString == "ws://mac-2.local:51942" + path + "stream",
+              let numeric = ReceiverLink("http://192.168.0.2:51942" + path),
+              numeric.player.absoluteString == "http://192.168.0.2:51942" + path + "#control" else {
+            throw CheckError.condition("Room link must match the URL WebKit uses")
         }
     }
 

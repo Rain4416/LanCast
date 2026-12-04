@@ -6,12 +6,12 @@ import (
 )
 
 const (
-	frameMS    = 10
+	frameMS    = 5
 	clockRate  = 48000
-	historyLen = 240
-	minLag     = 3 // Let the capture callback, packetizer and Opus encoder finish first.
+	historyLen = 2400 / frameMS
+	minLag     = 30 / frameMS // Let the capture callback, packetizer and Opus encoder finish first.
 	maxTarget  = 1200
-	maxPath    = maxTarget - (minLag+1)*frameMS
+	maxPath    = maxTarget - minLag*frameMS - 10
 	pathGap    = 8000 / frameMS
 	driftLimit = 150
 )
@@ -56,6 +56,13 @@ type timing struct {
 	reference     float64
 	referenceKind int
 	drift         float64
+	outputSamples [3]float64
+	outputCount   int
+	outputSlot    int64
+	outputDelay   float64
+	outputKnown   bool
+	outputBase    float64
+	outputBased   bool
 }
 
 func (s *timing) observe(value float64, kind int, correction int, slot int64) {
@@ -95,6 +102,42 @@ func (s *timing) observe(value float64, kind int, correction int, slot int64) {
 	}
 }
 
+func (s *timing) observeOutput(value float64, slot int64) {
+	if math.IsNaN(value) || value < 0 || value > 500 {
+		return
+	}
+	if slot-s.outputSlot > pathGap {
+		s.outputCount = 0
+	}
+	s.outputSlot = slot
+	if s.outputCount == len(s.outputSamples) {
+		copy(s.outputSamples[:], s.outputSamples[1:])
+		s.outputCount--
+	}
+	s.outputSamples[s.outputCount] = value
+	s.outputCount++
+	if s.outputCount < len(s.outputSamples) || slices.Max(s.outputSamples[:])-slices.Min(s.outputSamples[:]) > 18 {
+		return
+	}
+	window := s.outputSamples
+	slices.Sort(window[:])
+	s.outputDelay, s.outputKnown = window[1], true
+	if s.acoustic && !s.outputBased {
+		s.outputBase, s.outputBased = s.outputDelay, true
+	}
+}
+
+func (s *timing) estimatedPath() float64 {
+	if !s.outputKnown {
+		return s.path
+	}
+	if s.sampleKind == 2 {
+		return s.path + s.outputDelay
+	}
+	// The jitter-buffer fallback already includes 20 ms for the output path.
+	return max(0, s.path-20) + s.outputDelay
+}
+
 func (s *timing) hasSamples(slot int64) bool {
 	return len(s.samples) > 0 && slot-s.sampleSlot <= pathGap
 }
@@ -111,20 +154,26 @@ func (s *timing) setAcoustic(route float64, slot int64) {
 	s.acoustic = route >= -200 && route <= maxPath
 	s.route = route
 	s.referenceKind, s.drift = 0, 0
+	s.outputBase, s.outputBased = s.outputDelay, s.acoustic && s.outputKnown &&
+		s.outputCount >= len(s.outputSamples) && slot-s.outputSlot <= pathGap
 	if s.acoustic && s.hasSamples(slot) && s.stable() {
 		s.reference, s.referenceKind = s.path, s.sampleKind
 	}
 }
 
 func (s *timing) effectiveRoute() float64 {
-	return max(-200, min(maxPath, s.route+s.drift))
+	drift := s.drift
+	if s.outputBased {
+		drift += s.outputDelay - s.outputBase
+	}
+	return max(-200, min(maxPath, s.route+max(-driftLimit, min(driftLimit, drift))))
 }
 
 func (s *timing) wantedMS(target int) float64 {
 	if s.acoustic {
 		return float64(target) - s.effectiveRoute()
 	}
-	return float64(target+s.correction) - s.path
+	return float64(target+s.correction) - s.estimatedPath()
 }
 
 func lagFor(wantMS float64) int {
@@ -144,11 +193,16 @@ func (s *timing) step(slot int64, connectedAt int64, targetMS int) {
 		// Start with silent RTP so the native receiver can measure its path before we pick the audio.
 		settled := s.hasSamples(slot) && s.stable() && math.Abs(s.samples[len(s.samples)-1]-s.path) <= 14
 		age := slot - connectedAt
-		s.ready = (s.acoustic && age >= 15) || (settled && age >= 120) || age >= 280
+		s.ready = (s.acoustic && age >= 150/frameMS) || (settled && age >= 1200/frameMS) || age >= 2800/frameMS
 		s.lastStep = slot
 		return
 	}
-	if slot-s.lastStep < 45 || want == s.lag || math.Abs(wantMS-float64(s.lag*frameMS)) <= 10 {
+	errorMS := math.Abs(wantMS - float64(s.lag*frameMS))
+	interval := int64(225 / frameMS)
+	if errorMS >= 30 {
+		interval = 125 / frameMS
+	}
+	if slot-s.lastStep < interval || want == s.lag || errorMS <= 4 {
 		return
 	}
 	if want > s.lag {

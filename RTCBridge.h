@@ -11,4 +11,4 @@ char *LanRTCDevices(uint64_t handle);
 int LanRTCProbeStart(uint64_t handle, uint64_t id);
 void LanRTCProbeEnd(uint64_t handle, uint64_t id);
 int LanRTCAlign(uint64_t handle, uint64_t id, double route, int target);
-char *LanRTCTiming(uint64_t handle, uint64_t id, const char *remote, double path, int kind, int correction);
+char *LanRTCTiming(uint64_t handle, uint64_t id, const char *remote, double path, int kind, int correction, double output);

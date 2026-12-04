@@ -185,8 +185,8 @@ import SystemConfiguration
         calibrationMessage = "正在准备麦克风……"
         calibration = Task {
             defer { calibrating = false; calibration = nil }
-            var initial: Double?
-            var later: Double?
+            var verified: Double?
+            var comparison: String?
             do {
                 let permitted: Bool
                 switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -202,29 +202,34 @@ import SystemConfiguration
                 let result = "校准完成：\(Self.describe(before.difference)) → \(Self.describe(after))。"
                 calibrationMessage = result
                 guard recheck else { return }
-                initial = after
-                calibrationMessage = result + "保持锁屏，继续收听；60 秒后会再次响起测试音。"
-                try await Task.sleep(for: .seconds(60))
-                try Task.checkCancellation()
-                guard self.server === server else { throw Self.deviceLost }
-                guard masterVolume >= 12 else { throw AudioFailure("总音量过低，未能测量。") }
-                calibrationMessage = "正在测量锁屏长播后的出声差……"
-                let check = try await measure(server, audio: audio, id: id, lead: 690)
-                later = check.difference
-                let comparison = "锁屏 60 秒复测：\(Self.describe(after)) → \(Self.describe(check.difference))。"
-                if abs(check.difference) <= AcousticTiming.tolerance {
-                    calibrationMessage = comparison
-                } else {
-                    let adjusted = try await align(check, device: device, id: id, server: server, audio: audio)
-                    calibrationMessage = comparison + "已再次补偿，短时复测：\(Self.describe(adjusted))。"
+                verified = after
+                let clock = ContinuousClock()
+                let started = clock.now
+                for minute in [1, 5] {
+                    comparison = nil
+                    calibrationMessage += "保持锁屏，预计在第 \(minute) 分钟再次响起测试音。"
+                    try await clock.sleep(until: started.advanced(by: .seconds(minute * 60)))
+                    try Task.checkCancellation()
+                    guard self.server === server else { throw Self.deviceLost }
+                    guard masterVolume >= 12 else { throw AudioFailure("总音量过低，未能测量。") }
+                    calibrationMessage = "正在测量锁屏 \(minute) 分钟后的出声差……"
+                    let check = try await measure(server, audio: audio, id: id, lead: 690)
+                    let change = "锁屏 \(minute) 分钟复测：\(Self.describe(verified ?? after)) → \(Self.describe(check.difference))。"
+                    comparison = change
+                    calibrationMessage = change
+                    if abs(check.difference) > AcousticTiming.tolerance {
+                        let adjusted = try await align(check, device: device, id: id, server: server, audio: audio)
+                        verified = adjusted
+                        calibrationMessage = change + "已再次补偿：\(Self.describe(adjusted))。"
+                    }
                 }
             } catch is CancellationError {
-                calibrationMessage = initial == nil ? "测量已取消。" : "长播复测已取消，初次补偿已保留。"
+                calibrationMessage = verified == nil ? "测量已取消。" : "长播复测已取消，已验证的补偿已保留。"
             } catch {
-                if let initial, let later {
-                    calibrationMessage = "锁屏 60 秒复测：\(Self.describe(initial)) → \(Self.describe(later))。本次未更新补偿：\(error.localizedDescription)"
-                } else if let initial {
-                    calibrationMessage = "初次补偿已保存（\(Self.describe(initial))）；长播复测未完成：\(error.localizedDescription)"
+                if let comparison {
+                    calibrationMessage = comparison + "本轮未更新补偿：\(error.localizedDescription)"
+                } else if let verified {
+                    calibrationMessage = "已保存补偿（\(Self.describe(verified))）。长播复测未完成：\(error.localizedDescription)"
                 } else {
                     calibrationMessage = error.localizedDescription
                 }
@@ -237,10 +242,7 @@ import SystemConfiguration
         try Task.checkCancellation()
         let priorDelay = server.playbackDelay
         let priorRoute = server.live.devices.first(where: { $0.id == device.id })?.route
-        let route = AcousticTiming.route(target: priorDelay, hold: before.hold, difference: before.difference)
-        guard AcousticTiming.routeRange.contains(route) else { throw AcousticError.outOfRange }
-        let target = AcousticTiming.target(atLeast: priorDelay, routes: [route])
-        guard server.setAlignment(id: id, route: route, delay: target) else { throw Self.deviceLost }
+        var route = AcousticTiming.route(target: priorDelay, hold: before.hold, difference: before.difference)
         var saved = false
         defer {
             if !saved && self.server === server {
@@ -250,19 +252,27 @@ import SystemConfiguration
                 playbackDelay = server.playbackDelay
             }
         }
-        playbackDelay = target
-        calibrationMessage = "正在验证补偿。请保持锁屏和同一输出设备。"
-        let after = try await measure(server, audio: audio, id: id, lead: 690)
-        try Task.checkCancellation()
-        guard abs(after.difference) <= AcousticTiming.tolerance else {
-            throw AudioFailure("补偿后仍相差约 \(Int(abs(after.difference).rounded())) ms，未保存。请靠近设备或改用内置扬声器再试。")
+        var residual = before.difference
+        for attempt in 0..<2 {
+            guard AcousticTiming.routeRange.contains(route) else { throw AcousticError.outOfRange }
+            let target = AcousticTiming.target(atLeast: priorDelay, routes: [route])
+            guard server.setAlignment(id: id, route: route, delay: target) else { throw Self.deviceLost }
+            playbackDelay = target
+            calibrationMessage = attempt == 0 ? "正在验证补偿。请保持锁屏和同一输出设备。" : "正在微调剩余偏差并复测……"
+            let after = try await measure(server, audio: audio, id: id, lead: 690)
+            try Task.checkCancellation()
+            residual = after.difference
+            if abs(residual) <= AcousticTiming.tolerance {
+                guard server.live.devices.contains(where: { $0.id == device.id }) else { throw Self.deviceLost }
+                server.rememberAcoustics(device.device, route: route)
+                profiles[device.device] = route
+                if let profileKey { UserDefaults.standard.set(profiles, forKey: profileKey) }
+                saved = true
+                return residual
+            }
+            route = AcousticTiming.route(target: target, hold: after.hold, difference: residual)
         }
-        guard server.live.devices.contains(where: { $0.id == device.id }) else { throw Self.deviceLost }
-        server.rememberAcoustics(device.device, route: route)
-        profiles[device.device] = route
-        if let profileKey { UserDefaults.standard.set(profiles, forKey: profileKey) }
-        saved = true
-        return after.difference
+        throw AudioFailure("补偿后仍相差约 \(Int(abs(residual).rounded())) ms，未保存。请靠近设备或改用内置扬声器再试。")
     }
 
     private static let deviceLost = AudioFailure("接收设备离开了广播或还没开始出声，请重新开始收听。")
@@ -486,7 +496,7 @@ private struct CalibrationView: View {
             }
             Text("把待测设备放到 Mac 旁，两台都用内置扬声器。保持手机或平板锁屏，测试音会短暂代替音乐。麦克风录音不会保存或上传。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Toggle("60 秒后复测", isOn: $recheck).disabled(model.calibrating)
+            Toggle("锁屏后复测（1、5 分钟）", isOn: $recheck).disabled(model.calibrating)
             if !model.calibrationMessage.isEmpty {
                 Text(model.calibrationMessage).fixedSize(horizontal: false, vertical: true)
             }

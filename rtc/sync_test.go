@@ -9,8 +9,8 @@ import (
 
 func TestHistoryUsesCaptureTimelineAndExpiresOldAudio(t *testing.T) {
 	var h frameHistory
-	h.put(104.8, []byte{1}, 0)
-	h.put(114.8, []byte{2}, 0)
+	h.put(10*frameMS-0.2, []byte{1}, 0)
+	h.put(11*frameMS-0.2, []byte{2}, 0)
 	if !bytes.Equal(h.forPeer(10, 0, 0), []byte{1}) || !bytes.Equal(h.forPeer(11, 0, 0), []byte{2}) || h.forPeer(9, 0, 0) != nil {
 		t.Fatal("packet mapped to the wrong capture slot")
 	}
@@ -27,16 +27,17 @@ func TestDifferentPathsStayAlignedWithoutClientReports(t *testing.T) {
 		for i := 0; i < 5; i++ {
 			s.observe(path+float64(i-2), 2, 0, 2000+int64(i)*25)
 		}
-		s.step(2100, 2000, target)
+		readySlot := int64(2000 + 1200/frameMS)
+		s.step(readySlot-1, 2000, target)
 		if s.ready {
 			t.Fatal("started playback before the measurement settled")
 		}
-		s.step(2120, 2000, target)
-		if !s.ready || math.Abs(float64(s.lag*frameMS)+path-target) > 5 {
+		s.step(readySlot, 2000, target)
+		if !s.ready || math.Abs(float64(s.lag*frameMS)+path-target) > frameMS/2.0 {
 			t.Fatalf("unaligned path %.1f: %+v", path, s)
 		}
 		lag := s.lag
-		for i := int64(2121); i < 100_000; i++ {
+		for i := readySlot + 1; i < 100_000; i++ {
 			s.step(i, 2000, target)
 		}
 		if s.lag != lag {
@@ -129,17 +130,18 @@ func TestCalibratedReceiverHoldsWhileSuspendedAndRebasesWithoutJump(t *testing.T
 	s.observe(200, 2, 0, 1030)
 	s.observe(150, 2, 0, 5000)
 	s.step(5000, 800, 250)
-	if s.effectiveRoute() != 100 || s.lag != 15 {
+	if s.effectiveRoute() != 100 || s.lag*frameMS != 150 {
 		t.Fatalf("changed the saved alignment on one report: %+v", s)
 	}
-	for slot := int64(6000); slot <= 6400; slot += 40 {
+	resumed := int64(5000 + pathGap + 80)
+	for slot := resumed; slot <= resumed+400; slot += 40 {
 		s.observe(45, 1, 0, slot)
 	}
-	s.step(6480, 800, 250)
-	if s.effectiveRoute() != 100 || s.lag != 15 {
+	s.step(resumed+480, 800, 250)
+	if s.effectiveRoute() != 100 || s.lag*frameMS != 150 {
 		t.Fatalf("used the difference between two reporting methods as drift: %+v", s)
 	}
-	for slot := int64(6500); slot <= 7100; slot++ {
+	for slot := resumed + 500; slot <= resumed+1100; slot++ {
 		if slot%40 == 0 {
 			s.observe(75, 1, 0, slot)
 		}
@@ -152,20 +154,83 @@ func TestCalibratedReceiverHoldsWhileSuspendedAndRebasesWithoutJump(t *testing.T
 
 func TestAcousticFramesOnlyReachTheSelectedPeer(t *testing.T) {
 	var h frameHistory
-	h.put(200, []byte{2}, 223)
+	h.put(20*frameMS, []byte{2}, 223)
 	if h.forPeer(20, 91, 223) != nil || h.forPeer(20, 223, 0) != nil || !bytes.Equal(h.forPeer(20, 223, 223), []byte{2}) {
 		t.Fatal("calibration audio escaped its session or did not reach the selected device")
 	}
-	h.put(210, []byte{3}, 0)
+	h.put(21*frameMS, []byte{3}, 0)
 	if !bytes.Equal(h.forPeer(21, 91, 223), []byte{3}) {
 		t.Fatal("the calibration gate removed regular audio")
 	}
 }
 
+func TestOutputDelayReplacesFallbackAndSurvivesMissingReports(t *testing.T) {
+	const target = 250
+	s := timing{path: 45, ready: true}
+	for slot := int64(900); slot <= 980; slot += 40 {
+		s.observe(75, 1, 0, slot) // 55 ms network and buffer, plus the default 20 ms output estimate.
+		s.observeOutput(45, slot)
+	}
+	s.realign(1000, target)
+	if s.estimatedPath() != 100 || s.lag*frameMS != 150 {
+		t.Fatalf("did not replace the fallback output allowance: %+v", s)
+	}
+	s.observeOutput(180, 1020)
+	s.observeOutput(math.NaN(), 1060)
+	s.step(1060, 800, target)
+	if s.lag*frameMS != 150 {
+		t.Fatal("a single sample or absent output data changed playback")
+	}
+	for slot := int64(1061); slot <= 1600; slot++ {
+		if slot%40 == 0 {
+			s.observe(55, 2, 0, slot)
+			s.observeOutput(95, slot)
+		}
+		s.step(slot, 800, target)
+	}
+	if s.estimatedPath() != 150 || s.lag*frameMS != 100 {
+		t.Fatalf("did not correct an output-only delay after changing measurement sources: %+v", s)
+	}
+	s.step(10000, 800, target)
+	if s.lag*frameMS != 100 {
+		t.Fatal("lost the last stable output delay after reports stopped")
+	}
+}
+
+func TestCalibratedOutputDelayUsesRelativeChange(t *testing.T) {
+	s := timing{path: 45, ready: true}
+	for slot := int64(900); slot <= 980; slot += 40 {
+		s.observe(55, 2, 0, slot)
+		s.observeOutput(40, slot)
+	}
+	s.setAcoustic(125, 1000)
+	s.realign(1000, 250)
+	for slot := int64(1001); slot <= 1800; slot++ {
+		if slot%40 == 0 {
+			s.observe(55, 2, 0, slot)
+			s.observeOutput(80, slot)
+		}
+		s.step(slot, 800, 250)
+	}
+	if s.effectiveRoute() != 165 || math.Abs(float64(s.lag*frameMS)+165-250) > 5 {
+		t.Fatalf("did not preserve the measured baseline and correct output drift: %+v", s)
+	}
+}
+
 func TestRTPClockWrap(t *testing.T) {
 	last := int64((1 << 32) / (clockRate * frameMS / 1000))
-	if wireTimestamp(last+1)-wireTimestamp(last) != 480 {
+	if wireTimestamp(last+1)-wireTimestamp(last) != clockRate*frameMS/1000 {
 		t.Fatal("RTP timestamp did not wrap at the Opus clock rate")
+	}
+}
+
+func TestFineAcousticCorrectionPreservesHalfFrameAlignment(t *testing.T) {
+	const target, route = 250, 104.4
+	s := timing{ready: true}
+	s.setAcoustic(route, 1000)
+	s.realign(1000, target)
+	if got := float64(s.lag*frameMS) + route - target; math.Abs(got) > 2.5 {
+		t.Fatalf("left %.1f ms of relay rounding error", got)
 	}
 }
 

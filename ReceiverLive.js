@@ -282,11 +282,8 @@ function sourcePath(session) {
     return Math.max(0, path);
 }
 
-async function jitterPath(session) {
-    const reports = await session.receiver.getStats();
-    const entry = [...reports.values()].find(s => s.type === 'inbound-rtp' && s.jitterBufferEmittedCount > 0);
+function jitterPath(session, entry, now) {
     if (!entry || !Number.isFinite(entry.jitterBufferDelay) || entry.jitterBufferDelay < 0) return null;
-    const now = performance.now();
     const previous = session.jitter;
     const age = now - previous?.at;
     if (entry.id === previous?.id && age < 200) return null;
@@ -298,6 +295,22 @@ async function jitterPath(session) {
     if (count <= 0 || delay < 0) return null;
     const path = delay * 1000 / count + (session.rtt ?? 0) / 2 + 20;
     return Number.isFinite(path) && path <= 900 ? Math.max(15, path) : null;
+}
+
+function outputPath(session, entry, now) {
+    if (entry?.type !== 'media-playout' || entry.kind !== 'audio' ||
+        !Number.isFinite(entry.totalPlayoutDelay) || entry.totalPlayoutDelay < 0 ||
+        !Number.isFinite(entry.totalSamplesCount) || entry.totalSamplesCount <= 0) return null;
+    const previous = session.playout;
+    const age = now - previous?.at;
+    if (previous?.id === entry.id && age < 200) return null;
+    session.playout = { id:entry.id, count:entry.totalSamplesCount, delay:entry.totalPlayoutDelay, at:now };
+    if (previous?.id !== entry.id || age > 12000) return null;
+    const count = entry.totalSamplesCount - previous.count;
+    const delay = entry.totalPlayoutDelay - previous.delay;
+    if (count <= 0 || delay < 0) return null;
+    const path = delay * 1000 / count;
+    return path <= 500 ? path : null;
 }
 
 async function sendTiming(session, refreshClock = false) {
@@ -312,14 +325,20 @@ async function sendTiming(session, refreshClock = false) {
         if (active !== session || liveAudio.paused) return;
         let path = sourcePath(session);
         let kind = path === null ? 0 : 2;
-        if (path === null && session.receiver.getStats) {
-            try { path = await jitterPath(session); } catch {}
-            if (path !== null) kind = 1;
-        }
-        if (active !== session) return;
-        const response = await jsonPost('live/timing', { id:session.id, path, kind, correction:Number(adjust.value) },
+        let output = null;
+        try {
+            const reports = await session.receiver.getStats();
+            const entry = [...reports.values()].find(s => s.type === 'inbound-rtp' && s.jitterBufferEmittedCount > 0);
+            const now = performance.now();
+            // Keep the fallback counters warm while RTP timestamps are available.
+            const jitter = jitterPath(session, entry, now);
+            if (path === null && jitter !== null) { path = jitter; kind = 1; }
+            output = outputPath(session, reports.get(entry?.playoutId), now);
+        } catch {}
+        if (active !== session || liveAudio.paused) return;
+        const response = await jsonPost('live/timing', { id:session.id, path, kind, output, correction:Number(adjust.value) },
             { signal:session.cancel.signal });
-        if (response.status === 404) { disconnect('广播已断开，请重新连接'); return; }
+        if (response.status === 404 && active === session) { disconnect('广播已断开，请重新连接'); return; }
         if (!response.ok) return;
         const report = await response.json();
         if (active !== session) return;

@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 public final class ReceiverCheck {
     public static void main(String[] args) throws Exception {
         checkTimeline();
+        if (args.length == 0) return;
         Process mac = new ProcessBuilder(args[0], "--self-test").redirectError(ProcessBuilder.Redirect.INHERIT).start();
         try (BufferedReader output = new BufferedReader(new InputStreamReader(mac.getInputStream()))) {
             String link = output.readLine();
@@ -25,6 +26,12 @@ public final class ReceiverCheck {
         String token = String.format("%064d", 0);
         ReceiverLink link = new ReceiverLink("http://192.168.0.2:8080/" + token + "/");
         if (!link.clock.getPath().equals("/" + token + "/clock")) throw new AssertionError("Clock path");
+        ReceiverLink named = new ReceiverLink("http://Mac-2.LOCAL:51942/" + token);
+        if (!named.player.toString().equals("http://mac-2.local:51942/" + token + "/#control")) {
+            throw new AssertionError("Player hostname must match WebView normalization");
+        }
+        ReceiverLink defaultPort = new ReceiverLink("http://Mac-2.local:80/" + token);
+        if (defaultPort.player.getPort() != -1) throw new AssertionError("Default HTTP port normalization");
         try {
             new ReceiverLink("http://192.168.0.2/" + token + "/?q=1");
             throw new AssertionError("Accepted query parameters");

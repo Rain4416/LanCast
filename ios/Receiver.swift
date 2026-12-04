@@ -13,6 +13,8 @@ struct ReceiverLink {
         let parts = url.path.split(separator: "/")
         guard parts.count == 1, parts[0].utf8.count == 64,
               parts[0].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        // WebKit lowercases DNS names before the navigation delegate sees the URL.
+        url.host = host.lowercased()
         url.path = "/\(parts[0])/"
         url.fragment = "control"
         guard let player = url.url else { return nil }

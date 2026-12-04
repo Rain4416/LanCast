@@ -17,14 +17,18 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -40,6 +44,7 @@ public final class MainActivity extends Activity {
     private static final int PRIMARY = 0xfff6f2f5;
     private static final int SECONDARY = 0xffc9bdc9;
     private static final int ACCENT = 0xffff9eb5;
+    private static final long PLAYER_TIMEOUT_MS = 8000;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -56,10 +61,13 @@ public final class MainActivity extends Activity {
     private String validation;
     private ScrollView setup;
     private LinearLayout player;
+    private FrameLayout playerContent;
+    private LinearLayout loading;
     private WebView web;
     private Button backToPlayer;
     private String roomPage, playerScript, renderedState;
     private boolean pageReady;
+    private final Runnable playerTimeout = this::showPageError;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -160,7 +168,7 @@ public final class MainActivity extends Activity {
             @Override public void onStartTrackingTouch(SeekBar seek) { }
             @Override public void onStopTrackingTouch(SeekBar seek) { }
         });
-        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(BACKGROUND);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             applyInsets(view, insets);
@@ -170,10 +178,20 @@ public final class MainActivity extends Activity {
         player = new LinearLayout(this);
         player.setOrientation(LinearLayout.VERTICAL);
         player.setVisibility(View.GONE);
-        root.addView(player, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        root.addView(player, new FrameLayout.LayoutParams(-1, -1));
         Button settings = button("连接与同步", 0xff25222c, PRIMARY);
         settings.setOnClickListener(view -> showSetup());
         player.addView(settings, new LinearLayout.LayoutParams(-1, dp(44)));
+        playerContent = new FrameLayout(this);
+        player.addView(playerContent, new LinearLayout.LayoutParams(-1, 0, 1));
+        loading = new LinearLayout(this);
+        loading.setOrientation(LinearLayout.VERTICAL);
+        loading.setGravity(Gravity.CENTER);
+        loading.addView(new ProgressBar(this));
+        TextView loadingText = label("正在加载播放器", 15, SECONDARY);
+        loadingText.setGravity(Gravity.CENTER);
+        add(loading, loadingText, 12);
+        playerContent.addView(loading, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         page.requestFocus();
         renderState();
@@ -226,64 +244,103 @@ public final class MainActivity extends Activity {
         validation = null;
         setup.setVisibility(View.GONE);
         player.setVisibility(View.VISIBLE);
-        if (!pageReady) web.loadUrl(roomPage);
+        if (web == null) loadPlayer();
     }
 
     private void openPlayer(String url) {
-        if (web == null) {
+        if (!url.equals(roomPage)) {
+            discardPlayer();
+            roomPage = url;
+        }
+        backToPlayer.setVisibility(View.VISIBLE);
+        showPlayer();
+    }
+
+    private void loadPlayer() {
+        if (playerScript == null) {
             try (InputStream source = getAssets().open("NativePlayer.js")) {
                 ByteArrayOutputStream contents = new ByteArrayOutputStream();
                 byte[] bytes = new byte[4096];
                 for (int count; (count = source.read(bytes)) != -1;) contents.write(bytes, 0, count);
                 playerScript = contents.toString("UTF-8");
             } catch (IOException error) {
+                showPageError();
                 return;
             }
-            web = new WebView(this);
-            web.setBackgroundColor(BACKGROUND);
-            web.getSettings().setJavaScriptEnabled(true);
-            web.getSettings().setDomStorageEnabled(true);
-            web.getSettings().setAllowFileAccess(false);
-            web.getSettings().setAllowContentAccess(false);
-            web.getSettings().setMediaPlaybackRequiresUserGesture(true);
-            web.setWebViewClient(new WebViewClient() {
-                @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                    String destination = request.getUrl().toString();
-                    if ("lancast-native://listening".equals(destination)) {
-                        if (request.isForMainFrame() && pageReady && roomPage.equals(view.getUrl())) toggle();
-                        return true;
+        }
+        web = new WebView(this);
+        web.setVisibility(View.INVISIBLE);
+        loading.setVisibility(View.VISIBLE);
+        web.setBackgroundColor(BACKGROUND);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setAllowFileAccess(false);
+        web.getSettings().setAllowContentAccess(false);
+        web.getSettings().setMediaPlaybackRequiresUserGesture(true);
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String destination = request.getUrl().toString();
+                if ("lancast-native://listening".equals(destination)) {
+                    if (view == web && request.isForMainFrame() && pageReady && roomPage.equals(view.getUrl())) toggle();
+                    return true;
+                }
+                return !request.isForMainFrame() || !roomPage.equals(destination);
+            }
+
+            @Override public void onPageFinished(WebView view, String url) {
+                if (view != web || pageReady) return;
+                if (!roomPage.equals(url)) {
+                    showPageError();
+                    return;
+                }
+                view.evaluateJavascript(playerScript, result -> {
+                    if (view != web || !roomPage.equals(view.getUrl())) return;
+                    if (!"true".equals(result)) {
+                        showPageError();
+                        return;
                     }
-                    return !request.isForMainFrame() || !roomPage.equals(destination);
-                }
+                    handler.removeCallbacks(playerTimeout);
+                    pageReady = true;
+                    renderedState = null;
+                    loading.setVisibility(View.GONE);
+                    view.setVisibility(View.VISIBLE);
+                    renderState();
+                });
+            }
 
-                @Override public void onPageFinished(WebView view, String url) {
-                    if (!url.equals(roomPage)) return;
-                    view.evaluateJavascript(playerScript, result -> {
-                        if (!url.equals(roomPage) || !url.equals(view.getUrl())) return;
-                        pageReady = "true".equals(result);
-                        renderedState = null;
-                        if (pageReady) renderState();
-                        else showPageError();
-                    });
-                }
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (view == web && request.isForMainFrame()) showPageError();
+            }
 
-                @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                    if (request.isForMainFrame() && request.getUrl().toString().equals(roomPage)) showPageError();
-                }
-            });
-            player.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+            @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                if (view == web && request.isForMainFrame()) showPageError();
+            }
+
+            @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (view == web) showPageError();
+                return true;
+            }
+        });
+        playerContent.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        handler.postDelayed(playerTimeout, PLAYER_TIMEOUT_MS);
+        web.loadUrl(roomPage);
+    }
+
+    private void discardPlayer() {
+        handler.removeCallbacks(playerTimeout);
+        pageReady = false;
+        if (web != null) {
+            WebView previous = web;
+            web = null;
+            playerContent.removeView(previous);
+            previous.destroy();
         }
-        if (!url.equals(roomPage)) {
-            roomPage = url;
-            pageReady = false;
-        }
-        backToPlayer.setVisibility(View.VISIBLE);
-        showPlayer();
     }
 
     private void showPageError() {
-        pageReady = false;
-        validation = "播放器未加载，可点返回播放器重试";
+        discardPlayer();
+        validation = "播放器未加载，请检查 Mac 广播后重试";
+        backToPlayer.setText("重新加载播放器");
         showSetup();
         renderState();
     }
@@ -346,10 +403,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() { super.onResume(); handler.post(refresh); }
     @Override protected void onPause() { handler.removeCallbacks(refresh); super.onPause(); }
     @Override protected void onDestroy() {
-        if (web != null) {
-            player.removeView(web);
-            web.destroy();
-        }
+        discardPlayer();
         super.onDestroy();
     }
 

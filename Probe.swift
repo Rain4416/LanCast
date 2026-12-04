@@ -3,7 +3,7 @@ import Foundation
 enum AcousticTiming {
     static let maxTarget = 1200.0
     static let routeRange = -200.0...1160.0
-    static let tolerance = 15.0
+    static let tolerance = 8.0
 
     static func route(target: Double, hold: Double, difference: Double) -> Double {
         target - hold + difference
@@ -55,7 +55,8 @@ enum AcousticMeasure {
     static func difference(_ pcm: [Float], rate: Double) throws -> Double {
         guard rate.isFinite, (8_000...192_000).contains(rate) else { throw AcousticError.unstable }
         let span = Int(rate * 0.010)
-        let hop = max(1, Int((rate * 0.003).rounded()))
+        let hop = max(1, Int((rate * 0.002).rounded()))
+        let minOnsetWindows = Int(ceil(0.015 * rate / Double(hop)))
         guard pcm.count > span else { throw AcousticError.noMac }
         let strideMS = Double(hop) * 1000 / rate
         let freqs = AcousticPattern.frequencies.flatMap { $0 }
@@ -93,7 +94,7 @@ enum AcousticMeasure {
                 if i < energy.count && energy[i] >= threshold && energy[i] > paired[i] * 1.4 {
                     if head == nil { head = i }
                 } else if let first = head {
-                    if i - first >= 5 { list.append(Double(first) * strideMS) }
+                    if i - first >= minOnsetWindows { list.append(Double(first) * strideMS) }
                     head = nil
                 }
             }

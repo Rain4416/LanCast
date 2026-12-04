@@ -10,8 +10,8 @@
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>LanCast</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.3.3</string>
-    <key>CFBundleVersion</key><string>7</string>
+    <key>CFBundleShortVersionString</key><string>0.3.5</string>
+    <key>CFBundleVersion</key><string>9</string>
     <key>LSMinimumSystemVersion</key><string>14.4</string>
     <key>NSAudioCaptureUsageDescription</key><string>LanCast 需要读取 Mac 播放的声音，才能广播到已加入的局域网设备。</string>
     <key>NSMicrophoneUsageDescription</key><string>仅在你选择实测出声时，LanCast 用麦克风比较两台设备的测试音。录音不会保存或上传。</string>

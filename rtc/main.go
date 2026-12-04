@@ -36,8 +36,8 @@ var (
 	instances sync.Map
 	nextHost  atomic.Uint64
 	opus      = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: clockRate, Channels: 2,
-		SDPFmtpLine: "minptime=10;stereo=1;sprop-stereo=1"}
-	opusSilence = []byte{0xf4, 0xff, 0xfe} // 10 ms stereo Opus silence.
+		SDPFmtpLine: "minptime=5;stereo=1;sprop-stereo=1"}
+	opusSilence = []byte{0xec, 0xff, 0xfe} // 5 ms stereo Opus silence.
 )
 
 type peer struct {
@@ -313,7 +313,7 @@ func LanRTCCount(handle C.uint64_t) C.int {
 }
 
 //export LanRTCTiming
-func LanRTCTiming(handle, id C.uint64_t, remote *C.char, path C.double, kind, correction C.int) *C.char {
+func LanRTCTiming(handle, id C.uint64_t, remote *C.char, path C.double, kind, correction C.int, output C.double) *C.char {
 	r := instance(handle)
 	if r == nil {
 		return nil
@@ -326,6 +326,7 @@ func LanRTCTiming(handle, id C.uint64_t, remote *C.char, path C.double, kind, co
 	}
 	slot := int64(float64(C.hostMilliseconds()) / frameMS)
 	p.timing.observe(float64(path), int(kind), int(correction), slot)
+	p.timing.observeOutput(float64(output), slot)
 	report := struct {
 		Ready    bool `json:"ready"`
 		Measured bool `json:"measured"`
@@ -334,7 +335,7 @@ func LanRTCTiming(handle, id C.uint64_t, remote *C.char, path C.double, kind, co
 		Delay    int  `json:"delay"`
 		Delta    int  `json:"delta"`
 	}{Ready: p.timing.ready, Measured: p.timing.hasSamples(slot) && p.timing.stable(), Acoustic: p.timing.acoustic, Target: r.target,
-		Delay: int(math.Round(p.timing.path)) + p.timing.lag*frameMS}
+		Delay: int(math.Round(p.timing.estimatedPath())) + p.timing.lag*frameMS}
 	if p.timing.acoustic {
 		report.Delay = int(math.Round(p.timing.effectiveRoute())) + p.timing.lag*frameMS
 	}

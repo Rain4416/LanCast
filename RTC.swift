@@ -34,8 +34,8 @@ final class LiveRelay {
         return (id, String(cString: answer))
     }
 
-    func timing(id: UInt64, remote: String, path: Double?, kind: Int, correction: Int) -> Data? {
-        guard let report = LanRTCTiming(handle, id, remote, path ?? .nan, Int32(kind), Int32(correction)) else { return nil }
+    func timing(id: UInt64, remote: String, path: Double?, kind: Int, correction: Int, output: Double?) -> Data? {
+        guard let report = LanRTCTiming(handle, id, remote, path ?? .nan, Int32(kind), Int32(correction), output ?? .nan) else { return nil }
         defer { free(report) }
         return Data(bytes: report, count: strlen(report))
     }
@@ -62,6 +62,8 @@ final class LiveRelay {
 }
 
 final class LiveEncoder {
+    // Match the relay slot width so compensation can shift by one full Opus frame.
+    private static let packetsPerSecond = 200.0
     private let queue = DispatchQueue(label: "lancast.opus", qos: .userInitiated)
     private let lock = NSLock()
     private let relay: LiveRelay
@@ -81,13 +83,13 @@ final class LiveEncoder {
     init(relay: LiveRelay, format: AVAudioFormat) throws {
         self.relay = relay
         rate = format.sampleRate
-        // This matches the 10 ms slots in the relay's capture history.
+        let framesPerPacket = UInt32(48_000 / Self.packetsPerSecond)
         var description = AudioStreamBasicDescription(mSampleRate: 48_000, mFormatID: kAudioFormatOpus,
-            mFormatFlags: 0, mBytesPerPacket: 0, mFramesPerPacket: 480, mBytesPerFrame: 0, mChannelsPerFrame: 2,
+            mFormatFlags: 0, mBytesPerPacket: 0, mFramesPerPacket: framesPerPacket, mBytesPerFrame: 0, mChannelsPerFrame: 2,
             mBitsPerChannel: 0, mReserved: 0)
         guard let compressed = AVAudioFormat(streamDescription: &description),
               let converter = AVAudioConverter(from: format, to: compressed), converter.maximumOutputPacketSize > 0,
-              let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(ceil(rate / 100))) else {
+              let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(ceil(rate / Self.packetsPerSecond))) else {
             throw AudioFailure("Could not create the live Opus encoder")
         }
         converter.primeMethod = .none
@@ -121,7 +123,7 @@ final class LiveEncoder {
         expectedTime = time + Double(frames) * 1000 / rate
         for i in 0..<frames {
             if fill == 0 {
-                let exact = rate / 100 + phase
+                let exact = rate / Self.packetsPerSecond + phase
                 frameSize = Int(exact.rounded(.down))
                 phase = exact - Double(frameSize)
                 packetTime = time + Double(i) * 1000 / rate

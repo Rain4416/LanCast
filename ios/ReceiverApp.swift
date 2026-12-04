@@ -15,6 +15,7 @@ import UIKit
     @State private var status = ""
     @State private var listening: Task<Void, Never>?
     @State private var playerURL: URL?
+    @State private var pageReady = false
     @State private var pageError = false
     @State private var showSettings = false
     #if DEBUG
@@ -26,8 +27,19 @@ import UIKit
         NavigationStack {
             Group {
                 if let playerURL, !pageError {
-                    RoomPlayer(url: playerURL, listening: listening != nil, status: status,
-                               trim: trim, toggle: toggle, failed: { pageError = true })
+                    ZStack {
+                        RoomPlayer(url: playerURL, listening: listening != nil, status: status,
+                                   trim: trim, toggle: toggle, loaded: { pageReady = true }, failed: failPlayer)
+                            .accessibilityHidden(!pageReady)
+                        if !pageReady {
+                            Rectangle().fill(.background)
+                            ProgressView("正在加载播放器")
+                        }
+                    }
+                    .task(id: playerURL) {
+                        do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                        if !pageReady { failPlayer() }
+                    }
                 } else {
                     connectionForm
                 }
@@ -76,6 +88,8 @@ import UIKit
                     .disabled(listening == nil && ReceiverLink(room) == nil)
                 if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
                 if pageError {
+                    Text(listening == nil ? "播放器加载失败，请检查 Mac 是否正在广播。" : "播放器加载失败，可以重试。")
+                        .foregroundStyle(.secondary)
                     Button("重新加载播放器") { pageError = false }
                 }
             }
@@ -86,6 +100,11 @@ import UIKit
         }
     }
 
+    private func failPlayer() {
+        pageReady = false
+        pageError = true
+    }
+
     private func toggle() {
         if let listening {
             listening.cancel()
@@ -93,7 +112,10 @@ import UIKit
             return
         }
         guard let link = ReceiverLink(room) else { return }
-        if playerURL != link.player { pageError = false }
+        if playerURL != link.player || pageError {
+            pageReady = false
+            pageError = false
+        }
         playerURL = link.player
         showSettings = false
         status = "正在连接"
@@ -146,6 +168,7 @@ import UIKit
     let status: String
     let trim: Double
     let toggle: () -> Void
+    let loaded: () -> Void
     let failed: () -> Void
 
     private static let script = Bundle.main.url(forResource: "NativePlayer", withExtension: "js")
@@ -156,8 +179,6 @@ import UIKit
     func makeUIView(context: Context) -> WKWebView {
         let view = WKWebView()
         view.navigationDelegate = context.coordinator
-        view.isOpaque = false
-        view.backgroundColor = .black
         return view
     }
 
@@ -167,7 +188,7 @@ import UIKit
         if coordinator.requested != url {
             coordinator.requested = url
             coordinator.ready = false
-            view.load(URLRequest(url: url))
+            coordinator.navigation = view.load(URLRequest(url: url, timeoutInterval: 8))
         } else if coordinator.ready {
             updateState(view)
         }
@@ -183,6 +204,7 @@ import UIKit
     final class Coordinator: NSObject, WKNavigationDelegate {
         var player: RoomPlayer
         var requested: URL?
+        var navigation: WKNavigation?
         var ready = false
 
         init(_ player: RoomPlayer) { self.player = player }
@@ -199,23 +221,30 @@ import UIKit
         }
 
         func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
-            guard view.url == requested else { return }
+            guard let navigation, self.navigation === navigation else { return }
+            guard view.url == requested else { player.failed(); return }
             let url = requested
             view.evaluateJavaScript(RoomPlayer.script) { [weak self, weak view] result, _ in
                 guard let self, let view, requested == url, view.url == url else { return }
                 ready = (result as? Bool) == true
-                if ready { player.updateState(view) } else { player.failed() }
+                if ready {
+                    player.updateState(view)
+                    player.loaded()
+                } else {
+                    player.failed()
+                }
             }
         }
 
         func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            let failure = error as NSError
-            guard failure.code != NSURLErrorCancelled,
-                  failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL == requested else { return }
-            player.failed()
+            if let navigation, self.navigation === navigation { player.failed() }
         }
 
-        func webViewWebContentProcessDidTerminate(_ view: WKWebView) { view.reload() }
+        func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if let navigation, self.navigation === navigation { player.failed() }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ view: WKWebView) { player.failed() }
     }
 }
 

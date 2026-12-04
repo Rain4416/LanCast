@@ -79,14 +79,17 @@ async function run() {
                 window.nativeStats = receiver => stats.call(receiver);
                 if (useFixture) {
                     // Simulate a well-established receiver whose jitter buffer grows in the background.
-                    window.fixture = { buffer:55, delay:55 * 48_000, count:48_000_000 };
+                    window.fixture = { buffer:55, delay:55 * 48_000, output:20, playout:20 * 48_000, count:48_000_000 };
                     RTCRtpReceiver.prototype.getSynchronizationSources = () => [];
                     RTCRtpReceiver.prototype.getStats = async function() {
                         const fixture = window.fixture;
                         fixture.count += 48_000;
                         fixture.delay += fixture.buffer * 48;
-                        return new Map([['fixture', { id:'fixture', type:'inbound-rtp',
-                            jitterBufferEmittedCount:fixture.count, jitterBufferDelay:fixture.delay }]]);
+                        fixture.playout += fixture.output * 48;
+                        return new Map([['fixture', { id:'fixture', type:'inbound-rtp', playoutId:'output',
+                            jitterBufferEmittedCount:fixture.count, jitterBufferDelay:fixture.delay }],
+                        ['output', { id:'output', type:'media-playout', kind:'audio',
+                            totalSamplesCount:fixture.count, totalPlayoutDelay:fixture.playout }]]);
                     };
                 }
                 const original = window.fetch;
@@ -132,7 +135,8 @@ async function run() {
             await sleep(400);
             return sample(page);
         }));
-        const initial = await waitFor(phone, s => s.lastTiming?.kind === 1 && s.timing?.measured && Math.abs(s.timing.delta) <= 10,
+        const initial = await waitFor(phone, s => s.lastTiming?.kind === 1 && s.lastTiming?.output === 20 &&
+            s.timing?.measured && Math.abs(s.timing.delta) <= 10,
             'phone settled on the common timeline');
         const initialHold = initial.timing.delay - initial.lastTiming.path;
         await phone.evaluate(() => { window.fixture.buffer += 60; });
@@ -141,6 +145,16 @@ async function run() {
             'hidden phone did not follow the increase in buffer delay');
         console.log('Simulated late drift of 60 ms: the host reduced hold by',
             Math.round(initialHold - (corrected.timing.delay - corrected.lastTiming.path)), 'ms without leaving the native stream.');
+        const holdBeforeOutputChange = corrected.timing.delay - corrected.lastTiming.path;
+        await phone.evaluate(() => { window.fixture.output += 40; });
+        const outputCorrected = await waitFor(phone, s => s.lastTiming?.output === 60 && s.timing?.measured &&
+            Math.abs(s.timing.delta) <= 8 &&
+            Math.abs(holdBeforeOutputChange - (s.timing.delay - s.lastTiming.path - 40) - 40) <= 10,
+            'hidden phone did not correct the playback output delay');
+        const outputHold = outputCorrected.timing.delay - outputCorrected.lastTiming.path - 40;
+        assert.ok(Math.abs(holdBeforeOutputChange - outputHold - 40) <= 10);
+        console.log('Simulated output-only drift of 40 ms: the host adjusted hold by',
+            Math.round(holdBeforeOutputChange - outputHold), 'ms without leaving the native stream.');
         const hiddenMS = Number(process.env.LANCAST_HIDDEN_MS || 6000);
         await sleep(hiddenMS);
         await Promise.all(handsets.map(async ({label, page}, index) => {

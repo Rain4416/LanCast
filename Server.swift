@@ -236,6 +236,7 @@ final class CastServer {
         let path: Double?
         let kind: Int?
         let correction: Int?
+        let output: Double?
     }
     private struct SessionState: Encodable {
         let status = "disabled"
@@ -306,10 +307,12 @@ final class CastServer {
             reply(peer, status: "204 No Content"); return
         }
         guard let kind = request.kind, (0...2).contains(kind), let correction = request.correction, (-150...150).contains(correction),
-              request.path.map({ $0.isFinite && (0...900).contains($0) }) ?? (kind == 0) else {
+              request.path.map({ $0.isFinite && (0...900).contains($0) }) ?? (kind == 0),
+              request.output.map({ $0.isFinite && (0...500).contains($0) }) ?? true else {
             reply(peer, status: "400 Bad Request"); return
         }
-        if let report = live.timing(id: id, remote: remote, path: request.path, kind: kind, correction: correction) {
+        if let report = live.timing(id: id, remote: remote, path: request.path, kind: kind,
+                                    correction: correction, output: request.output) {
             reply(peer, type: "application/json", report)
         } else { reply(peer, status: "404 Not Found") }
     }

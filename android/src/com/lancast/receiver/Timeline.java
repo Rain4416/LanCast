@@ -9,7 +9,7 @@ final class Timeline {
     private static final int MASK = CAPACITY - 1;
     private final long[] tags = new long[CAPACITY];
     private final float[] samples = new float[CAPACITY * 2];
-    private double anchor = Double.NaN, rate, offset, currentOffset = Double.NaN;
+    private double anchor = Double.NaN, rate, offset = Double.NaN, currentOffset = Double.NaN;
     private long end;
     private float lastLeft, lastRight, fromLeft, fromRight;
     private boolean missing = true;
@@ -21,7 +21,7 @@ final class Timeline {
 
     synchronized boolean insert(ByteBuffer message, double receivedAt) {
         int bytes = message.remaining();
-        if (bytes < 24 || bytes > 192016 || (bytes - 16) % 8 != 0) return false;
+        if (Double.isNaN(offset) || bytes < 24 || bytes > 192016 || (bytes - 16) % 8 != 0) return false;
         ByteBuffer packet = message.slice().order(ByteOrder.LITTLE_ENDIAN);
         double deadline = packet.getDouble() / 1000;
         double newRate = packet.getDouble();
@@ -54,6 +54,10 @@ final class Timeline {
     }
 
     synchronized void render(double localTime, double trim, int outputRate, float[] out) {
+        if (Double.isNaN(offset)) {
+            Arrays.fill(out, 0f);
+            return;
+        }
         int frames = out.length / 2;
         int fadeFrames = outputRate / 500;
         double duration = frames / (double) outputRate;

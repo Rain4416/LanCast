@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 public final class ReceiverCheck {
     public static void main(String[] args) throws Exception {
         checkTimeline();
+        checkStartupClock();
         if (args.length == 0) return;
         Process mac = new ProcessBuilder(args[0], "--self-test").redirectError(ProcessBuilder.Redirect.INHERIT).start();
         try (BufferedReader output = new BufferedReader(new InputStreamReader(mac.getInputStream()))) {
@@ -20,6 +21,28 @@ public final class ReceiverCheck {
             mac.destroyForcibly();
             mac.waitFor();
         }
+    }
+
+    private static void checkStartupClock() {
+        for (double offset : new double[] {-2400, 2400}) {
+            Timeline timeline = new Timeline();
+            double firstOutput = 4000;
+            float[] out = new float[480 * 2];
+            out[500] = 1;
+            timeline.render(firstOutput - 0.25, 0, 48000, out);
+            if (out[500] != 0) throw new AssertionError("Output must be silent before clock sync");
+            timeline.updateClock(offset);
+            ByteBuffer packet = ByteBuffer.allocate(16 + 480 * 8).order(ByteOrder.LITTLE_ENDIAN);
+            packet.putDouble((firstOutput + offset) * 1000).putDouble(48000);
+            for (int i = 0; i < 480; i++) packet.putFloat(0.25f).putFloat(-0.5f);
+            packet.flip();
+            if (!timeline.insert(packet, firstOutput - 0.24)) throw new AssertionError("First audio packet rejected");
+            timeline.render(firstOutput, 0, 48000, out);
+            if (out[500] != 0.25f || out[501] != -0.5f) {
+                throw new AssertionError("First calibrated packet was received but rendered as silence");
+            }
+        }
+        System.out.println("Output started before clock sync plays the first scheduled PCM block");
     }
 
     private static void checkTimeline() {
@@ -38,6 +61,7 @@ public final class ReceiverCheck {
         } catch (IllegalArgumentException expected) { }
 
         Timeline timeline = new Timeline();
+        timeline.updateClock(0);
         ByteBuffer packet = ByteBuffer.allocate(16 + 480 * 8).order(ByteOrder.LITTLE_ENDIAN);
         packet.putDouble(2000).putDouble(48000);
         for (int i = 0; i < 480; i++) packet.putFloat(0.25f).putFloat(-0.5f);
@@ -59,6 +83,7 @@ public final class ReceiverCheck {
             }
             @Override public void failed() { }
         });
+        receiver.timeline.render(Receiver.now(), 0, 48000, new float[960]);
         receiver.start();
         try {
             if (!connected.await(8, TimeUnit.SECONDS)) throw new AssertionError("No Mac audio packets arrived");

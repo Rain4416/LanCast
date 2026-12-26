@@ -38,6 +38,7 @@ import SystemConfiguration
     private var calibration: Task<Void, Never>?
     private var profileKey: String?
     private var profiles: [String: Double] = [:]
+    private var foregroundProfileKey: String? { profileKey.map { "foreground.v1." + $0 } }
     private static let preferredPort: UInt16 = 51942
 
     private var joinToken: String {
@@ -67,8 +68,10 @@ import SystemConfiguration
             playbackDelay = AcousticTiming.target(atLeast: delay, routes: profiles.values)
             let music = connectMusic && !tone ? MusicPlayer(allowControls: remoteControl, onlineLyrics: onlineLyrics) : nil
             let name = String(roomName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+            let foreground = foregroundProfileKey.flatMap { UserDefaults.standard.dictionary(forKey: $0) as? [String: Double] } ?? [:]
             let transport = try CastServer(player: music, volume: masterVolume, roomName: name.isEmpty ? "LanCast" : name,
-                                           delay: playbackDelay, token: joinToken, port: Self.preferredPort, acousticRoutes: profiles)
+                                           delay: playbackDelay, token: joinToken, port: Self.preferredPort, acousticRoutes: profiles,
+                                           foregroundCorrections: foreground.filter { CastServer.isDeviceID($0.key) && (-150...150).contains($0.value) })
             server = transport
             transport.onVolume = { [weak self, weak transport] _ in
                 Task { @MainActor in
@@ -152,13 +155,20 @@ import SystemConfiguration
     }
 
     func refreshLiveDevices() {
-        let devices = server?.live.devices.sorted { ($0.code, $0.id) < ($1.code, $1.id) } ?? []
+        let devices = server.map { ($0.foregroundDevices + $0.live.devices).sorted { ($0.code, $0.id) < ($1.code, $1.id) } } ?? []
         if devices != liveDevices { liveDevices = devices }
     }
 
     func cancelCalibration() { calibration?.cancel() }
 
     func clearCalibration(_ device: LiveDevice) {
+        if device.foreground == true {
+            guard calibration == nil, let server, server.setForegroundCorrection(id: device.id, value: nil) else { return }
+            rememberForeground(device, server: server, value: nil)
+            calibrationMessage = "已清除这台设备的出声补偿。"
+            refreshLiveDevices()
+            return
+        }
         guard calibration == nil, let server, let id = UInt64(device.id) else { return }
         var remaining = profiles
         remaining.removeValue(forKey: device.device)
@@ -176,6 +186,7 @@ import SystemConfiguration
     }
 
     func calibrate(_ device: LiveDevice, recheck: Bool) {
+        if device.foreground == true { calibrateForeground(device); return }
         guard calibration == nil, running, monitor, let server, let audio, let id = UInt64(device.id) else { return }
         guard masterVolume >= 12 else {
             calibrationMessage = "请先将总音量调到两台设备都能听清。"
@@ -235,6 +246,78 @@ import SystemConfiguration
                 }
             }
         }
+    }
+
+    private func rememberForeground(_ device: LiveDevice, server: CastServer, value: Double?) {
+        server.rememberForegroundCorrection(device.device, value: value)
+        if let key = foregroundProfileKey {
+            var previous = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
+            previous[device.device] = value
+            UserDefaults.standard.set(previous, forKey: key)
+        }
+    }
+
+    private func calibrateForeground(_ device: LiveDevice) {
+        guard calibration == nil, running, monitor, let server, let audio else { return }
+        guard masterVolume >= 12 else { calibrationMessage = "请先调高总音量，让两台扬声器都能听清。"; return }
+        calibrating = true
+        calibration = Task {
+            var changed = false
+            var saved = false
+            defer {
+                if changed && !saved { _ = server.setForegroundCorrection(id: device.id, value: device.route) }
+                calibrating = false
+                calibration = nil
+                refreshLiveDevices()
+            }
+            do {
+                calibrationMessage = "正在准备麦克风……"
+                var permitted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+                if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+                    permitted = await AVCaptureDevice.requestAccess(for: .audio)
+                }
+                try Task.checkCancellation()
+                guard permitted else { throw AudioFailure("请在「系统设置 → 隐私与安全性 → 麦克风」允许 LanCast。") }
+                var correction = device.route ?? 0
+                guard server.setForegroundCorrection(id: device.id, value: correction) else { throw Self.deviceLost }
+                changed = true
+                calibrationMessage = "正在测量 Windows Edge 前台出声。请保持网页可见。"
+                let before = try await measureForeground(server, audio: audio, device: device.id)
+                var residual = before
+                for attempt in 0..<2 {
+                    try Task.checkCancellation()
+                    if abs(residual) > 4 { correction -= residual }
+                    else if attempt > 0 { break }
+                    guard (-150...150).contains(correction) else { throw AcousticError.outOfRange }
+                    guard server.setForegroundCorrection(id: device.id, value: correction) else { throw Self.deviceLost }
+                    calibrationMessage = "正在复测前台出声，确认两台是否对齐……"
+                    residual = try await measureForeground(server, audio: audio, device: device.id)
+                }
+                try Task.checkCancellation()
+                guard server.foregroundDevices.contains(where: { $0.id == device.id }) else { throw Self.deviceLost }
+                guard server.foregroundStable(id: device.id) else { throw AudioFailure("试播时出现迟到或需要额外缓冲，已恢复原设置。") }
+                guard abs(residual) <= 4 else { throw AudioFailure("前台仍相差约 \(Int(abs(residual).rounded())) ms，已恢复原设置。") }
+                rememberForeground(device, server: server, value: correction)
+                saved = true
+                calibrationMessage = "前台实测：\(Self.describe(before)) → \(Self.describe(residual))。"
+            } catch is CancellationError {
+                calibrationMessage = "已取消前台测量。"
+            } catch {
+                calibrationMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func measureForeground(_ server: CastServer, audio: BroadcastAudio, device: String) async throws -> Double {
+        let recording = ProbeRecording()
+        try recording.start()
+        defer { recording.stop() }
+        let pattern = AcousticPattern(first: ceil((clockMS() + 900) / 10) * 10)
+        guard audio.startProbe(pattern, foreground: device) else { throw AudioFailure("暂时无法安排前台测试音，请重试。") }
+        defer { audio.endProbe() }
+        let end = pattern.end + server.playbackDelay + 650
+        try await Task.sleep(for: .milliseconds(max(0, end - clockMS())))
+        return try await recording.difference()
     }
 
     private func align(_ before: (hold: Double, difference: Double), device: LiveDevice, id: UInt64,
@@ -348,7 +431,7 @@ struct BroadcastView: View {
                         Text("测试音").tag(true)
                     }.pickerStyle(.segmented)
                     Toggle("Mac 扬声器同步播放", isOn: $model.monitor)
-                    valueSlider("基础播放缓冲", value: $model.delay, range: 150...800, step: 10)
+                    valueSlider("基础播放缓冲", value: $model.delay, range: 150...AcousticTiming.maxTarget, step: 10)
                     if model.monitor {
                         valueSlider("Mac 出声校准", value: $model.correction, range: -150...150, step: 1)
                     }
@@ -485,7 +568,7 @@ private struct CalibrationView: View {
         VStack(alignment: .leading, spacing: 15) {
             Label("实测出声", systemImage: "waveform.and.mic").font(.headline)
             if model.liveDevices.isEmpty {
-                Text("等待设备开始收听。此测量适用于默认的「开始收听」。").foregroundStyle(.secondary)
+                Text("等待设备开始收听。支持 Windows Edge 网页前台和原有的后台收听设备。").foregroundStyle(.secondary)
             } else {
                 Picker("接收设备", selection: $selected) {
                     ForEach(model.liveDevices) { device in
@@ -494,9 +577,11 @@ private struct CalibrationView: View {
                     }
                 }.disabled(model.calibrating)
             }
-            Text("把待测设备放到 Mac 旁，两台都用内置扬声器。保持手机或平板锁屏，测试音会短暂代替音乐。麦克风录音不会保存或上传。")
+            let foreground = model.liveDevices.first(where: { $0.id == selected })?.foreground == true
+            Text(foreground ? "两台都用扬声器，并让 Mac 麦克风能听清两台。保持 Edge 网页在前台。测试音会短暂代替音乐，录音不会保存或上传。" :
+                 "把待测设备放到 Mac 旁，两台都用内置扬声器。保持手机或平板锁屏，测试音会短暂代替音乐。麦克风录音不会保存或上传。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Toggle("锁屏后复测（1、5 分钟）", isOn: $recheck).disabled(model.calibrating)
+            if !foreground { Toggle("锁屏后复测（1、5 分钟）", isOn: $recheck).disabled(model.calibrating) }
             if !model.calibrationMessage.isEmpty {
                 Text(model.calibrationMessage).fixedSize(horizontal: false, vertical: true)
             }
@@ -553,7 +638,19 @@ private struct CalibrationView: View {
                     fputs("\(error.localizedDescription)\n", stderr)
                     exit(1)
                 }
-                withExtendedLifetime((audio, server)) { RunLoop.main.run() }
+                let foregroundTest = args.contains("--foreground-calibration-test") ? Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { timer in
+                    let devices = server.foregroundDevices
+                    guard devices.count == 1, let device = devices.first,
+                          server.setForegroundCorrection(id: device.id, value: -24) else { return }
+                    timer.invalidate()
+                    let pattern = AcousticPattern(first: ceil((clockMS() + 1300) / 10) * 10)
+                    _ = audio.startProbe(pattern, foreground: device.id)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                        audio.endProbe()
+                        fputs(server.foregroundStable(id: device.id) ? "Foreground trial remained stable\n" : "Foreground trial was unstable\n", stderr)
+                    }
+                } : nil
+                withExtendedLifetime((audio, server, foregroundTest)) { RunLoop.main.run() }
             } catch {
                 fputs("\(error.localizedDescription)\n", stderr)
                 exit(1)

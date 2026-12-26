@@ -44,7 +44,7 @@ enum AcousticError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noMac: return "没测到 Mac 的测试音。请检查扬声器音量，并让麦克风靠近两台设备。"
-        case .noReceiver: return "没测到接收设备的测试音。请确认锁屏后仍在播、声音未静音，再测一次。"
+        case .noReceiver: return "没测到接收设备的测试音。请确认设备仍在播放、声音未静音，再测一次。"
         case .unstable: return "出声偏差不稳定，本次未保存。请靠近设备、减少环境声音后重试。"
         case .outOfRange: return "当前出声偏差超出可补偿范围，本次未保存。请先用内置扬声器测试。"
         }

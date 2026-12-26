@@ -9,6 +9,11 @@ final class CastServer {
         var commandPending = false
         var joiningLive = false
         var pending = 0
+        let foregroundID = UUID().uuidString
+        var foregroundDevice: String?
+        var foregroundCorrection: Double?
+        var foregroundRevision = UUID().uuidString
+        var foregroundUnstable = false
         init(_ connection: NWConnection) { self.connection = connection }
     }
 
@@ -28,6 +33,7 @@ final class CastServer {
     private var volume: Int
     private var delay: Double
     private var acousticRoutes: [String: Double]
+    private var foregroundCorrections: [String: Double]
     let player: MusicPlayer?
     let live: LiveRelay
     private var lastCount = 0
@@ -39,13 +45,15 @@ final class CastServer {
     }
 
     init(player: MusicPlayer? = nil, volume: Int = 100, roomName: String = "LanCast", delay: Double = 250,
-         token: String = CastServer.newToken(), port: UInt16? = nil, acousticRoutes: [String: Double] = [:]) throws {
+         token: String = CastServer.newToken(), port: UInt16? = nil, acousticRoutes: [String: Double] = [:],
+         foregroundCorrections: [String: Double] = [:]) throws {
         self.player = player
         self.volume = min(100, max(0, volume))
         self.roomName = roomName
         self.token = token
         self.delay = delay
         self.acousticRoutes = acousticRoutes
+        self.foregroundCorrections = foregroundCorrections
         hostPort = port
         guard let file = Bundle.main.url(forResource: "Receiver", withExtension: "html"),
               let script = Bundle.main.url(forResource: "ReceiverPlayer", withExtension: "js"),
@@ -70,6 +78,46 @@ final class CastServer {
 
     func rememberAcoustics(_ device: String, route: Double?) {
         stateLock.withLock { acousticRoutes[device] = route }
+    }
+
+    var foregroundDevices: [LiveDevice] {
+        queue.sync {
+            peers.values.compactMap { peer in
+                guard peer.streaming, let device = peer.foregroundDevice else { return nil }
+                return LiveDevice(id: peer.foregroundID, device: device, label: "Windows Edge · 前台", ready: true,
+                                  acoustic: peer.foregroundCorrection != nil, route: peer.foregroundCorrection, foreground: true)
+            }
+        }
+    }
+
+    func setForegroundCorrection(id: String, value: Double?) -> Bool {
+        queue.sync {
+            guard let peer = peers.values.first(where: { $0.streaming && $0.foregroundID == id && $0.foregroundDevice != nil }) else { return false }
+            peer.foregroundCorrection = value
+            peer.foregroundRevision = UUID().uuidString
+            peer.foregroundUnstable = false
+            sendForegroundCorrection(peer)
+            return true
+        }
+    }
+
+    func foregroundStable(id: String) -> Bool {
+        queue.sync { peers.values.contains { $0.streaming && $0.foregroundID == id && !$0.foregroundUnstable } }
+    }
+
+    func rememberForegroundCorrection(_ device: String, value: Double?) {
+        queue.sync { foregroundCorrections[device] = value }
+    }
+
+    private func sendForegroundCorrection(_ peer: Peer) {
+        let correction = peer.foregroundCorrection.map { String($0) } ?? "null"
+        let data = Data("{\"correction\":\(correction),\"revision\":\"\(peer.foregroundRevision)\"}".utf8)
+        var frame = Data([0x81, UInt8(data.count)])
+        frame.append(data)
+        let id = ObjectIdentifier(peer)
+        peer.connection.send(content: frame, completion: .contentProcessed { [weak self] error in
+            if error != nil { self?.remove(id) }
+        })
     }
 
     func setAlignment(id: UInt64, route: Double?, delay: Double) -> Bool {
@@ -167,10 +215,11 @@ final class CastServer {
         let path = first[1]
         let commandPath = path == "/\(token)/command"
         let volumePath = path == "/\(token)/volume"
+        let foregroundPath = path == "/\(token)/foreground/unstable"
         let livePrefix = "/\(token)/live/"
         let liveAction = path.hasPrefix(livePrefix) ? path.dropFirst(livePrefix.count) : ""
         let livePath = ["offer", "timing", "leave"].contains(liveAction)
-        if first[0] == "POST", commandPath || volumePath || livePath {
+        if first[0] == "POST", commandPath || volumePath || livePath || foregroundPath {
             guard (!commandPath || player?.allowControls == true), let host = headers["host"], headers["origin"] == "http://\(host)" else {
                 reply(peer, status: "403 Forbidden"); return
             }
@@ -185,6 +234,13 @@ final class CastServer {
                         self.reply(peer, status: "400 Bad Request"); return
                     }
                     self.applyMasterVolume(payload.value)
+                    self.reply(peer, status: "204 No Content")
+                } else if foregroundPath {
+                    guard let revision = try? JSONDecoder().decode(String.self, from: bytes),
+                          let target = self.peers.values.first(where: { $0.streaming && $0.foregroundRevision == revision && $0.foregroundDevice != nil }) else {
+                        self.reply(peer, status: "404 Not Found"); return
+                    }
+                    target.foregroundUnstable = true
                     self.reply(peer, status: "204 No Content")
                 } else if livePath {
                     self.receiveLive(peer, action: liveAction, body: bytes)
@@ -203,16 +259,25 @@ final class CastServer {
                 ?? (try? JSONEncoder().encode(SessionState(masterVolume: masterVolume, roomName: roomName))) ?? Data("{}".utf8)
             reply(peer, type: "application/json", state)
         case "/\(token)/clock": reply(peer, type: "text/plain", Data(String(clockMS()).utf8))
-        case "/\(token)/stream":
+        case _ where path == "/\(token)/stream" || path.hasPrefix("/\(token)/stream?foreground="):
             guard let key = headers["sec-websocket-key"], Data(base64Encoded: key)?.count == 16,
                   headers["upgrade"]?.lowercased() == "websocket", headers["sec-websocket-version"] == "13" else {
                 reply(peer, status: "400 Bad Request"); return
+            }
+            if path != "/\(token)/stream" {
+                let device = String(path.dropFirst("/\(token)/stream?foreground=".count))
+                guard Self.isDeviceID(device), let host = headers["host"], headers["origin"] == "http://\(host)" else {
+                    reply(peer, status: "403 Forbidden"); return
+                }
+                peer.foregroundDevice = device
+                peer.foregroundCorrection = foregroundCorrections[device]
             }
             let digest = Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))
             let response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(Data(digest).base64EncodedString())\r\n\r\n"
             peer.connection.send(content: Data(response.utf8), completion: .contentProcessed { [weak self, weak peer] error in
                 guard let self, let peer else { return }
                 if error != nil { self.remove(ObjectIdentifier(peer)); return }
+                if peer.foregroundDevice != nil { self.sendForegroundCorrection(peer) }
                 peer.streaming = true
                 self.updateCount()
                 // Receivers send no application data. Any inbound frame ends the session.
@@ -354,7 +419,7 @@ final class CastServer {
         peer.connection.send(content: response, isComplete: true, completion: .contentProcessed { [weak self] _ in self?.remove(id) })
     }
 
-    func broadcast(_ samples: [Float], rate: Double, at time: Double) {
+    func broadcast(_ samples: [Float], rate: Double, at time: Double, foreground: String? = nil, probe: [Float]? = nil) {
         queue.async { [weak self] in
             guard let self, self.peers.values.contains(where: { $0.streaming }) else { return }
             let length = 16 + samples.count * 4
@@ -372,12 +437,16 @@ final class CastServer {
             }
             var header = [time, rate]
             header.withUnsafeMutableBytes { frame.append(contentsOf: $0) }
+            var probeFrame = frame
+            if let probe { probe.withUnsafeBytes { probeFrame.append(contentsOf: $0) } }
             samples.withUnsafeBytes { frame.append(contentsOf: $0) }
             for peer in Array(self.peers.values) where peer.streaming {
                 let id = ObjectIdentifier(peer)
-                guard peer.pending < 32 else { self.remove(id); continue }
+                // Keep a brief socket scheduling burst from disconnecting every receiver.
+                guard peer.pending < 128 else { self.remove(id); continue }
                 peer.pending += 1
-                peer.connection.send(content: frame, completion: .contentProcessed { [weak self, weak peer] error in
+                let payload = probe != nil && peer.foregroundID == foreground ? probeFrame : frame
+                peer.connection.send(content: payload, completion: .contentProcessed { [weak self, weak peer] error in
                     if error != nil { self?.remove(id) }
                     else if let peer { peer.pending -= 1 }
                 })

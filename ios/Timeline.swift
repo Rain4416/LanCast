@@ -25,6 +25,20 @@ final class AudioTimeline: @unchecked Sendable {
         private var fadeFrom = SIMD2<Float>.zero
         private var remaining = 0
         private var missing = false
+        private var lastTimestamp: (host: Double, frame: Double)?
+
+        func playbackTime(hostTime: Double, sampleTime: Double, rate: Double) -> Double {
+            if hostTime.isFinite {
+                lastTimestamp = sampleTime.isFinite ? (hostTime, sampleTime) : nil
+                return hostTime
+            }
+            if let lastTimestamp {
+                let elapsed = (sampleTime - lastTimestamp.frame) / rate
+                if elapsed > 0 && elapsed <= 0.1 { return lastTimestamp.host + elapsed }
+            }
+            lastTimestamp = nil
+            return .nan
+        }
 
         @inline(__always) func apply(_ sample: SIMD2<Float>?, fadeFrames: Int) -> SIMD2<Float> {
             if missing != (sample == nil) {
@@ -132,9 +146,10 @@ final class AudioTimeline: @unchecked Sendable {
 
     @discardableResult
     func render(at hardwareTime: Double, outputRate: Double, left outL: UnsafeMutablePointer<Float>,
-                right outR: UnsafeMutablePointer<Float>, count: Int, output: Output) -> RenderGaps {
+                right outR: UnsafeMutablePointer<Float>, count: Int, output: Output, sampleTime: Double = .nan) -> RenderGaps {
         guard count > 0, (8_000...192_000).contains(outputRate) else { return .init() }
         let fadeFrames = Int((outputRate * 0.002).rounded())
+        let playbackTime = output.playbackTime(hostTime: hardwareTime, sampleTime: sampleTime, rate: outputRate)
         func fillGap() {
             for i in 0..<count {
                 let sample = output.apply(nil, fadeFrames: fadeFrames)
@@ -144,12 +159,12 @@ final class AudioTimeline: @unchecked Sendable {
         }
         guard lock.try() else { fillGap(); return .init(busy: count) }
         defer { lock.unlock() }
-        guard let anchor, hardwareTime.isFinite else { fillGap(); return .init(missing: count) }
+        guard let anchor, playbackTime.isFinite else { fillGap(); return .init(missing: count) }
         let effective = currentOffset ?? wantedOffset
         let duration = Double(count) / outputRate
         let change = min(duration * 0.003, max(-duration * 0.003, wantedOffset - effective))
         currentOffset = effective + change
-        let first = (hardwareTime + effective - trim - anchor) * rate
+        let first = (playbackTime + effective - trim - anchor) * rate
         guard abs(first) < 1e16 else { fillGap(); return .init(missing: count) }
         let step = rate / outputRate * (1 + change / duration)
         var missing = 0

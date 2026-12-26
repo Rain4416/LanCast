@@ -130,6 +130,7 @@ final class BroadcastAudio {
     private var timer: DispatchSourceTimer?
     private var probeTimer: DispatchSourceTimer?
     private var probeWindow: Range<Double>?
+    private var foregroundProbe: (pattern: AcousticPattern, recipient: String)?
     private var encoder: LiveEncoder?
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -206,9 +207,13 @@ final class BroadcastAudio {
         }
     }
 
-    func startProbe(_ pattern: AcousticPattern, id: UInt64) -> Bool {
+    func startProbe(_ pattern: AcousticPattern, id: UInt64 = 0, foreground: String? = nil) -> Bool {
         captureQueue.sync {
-            guard let rate = format?.sampleRate, probeWindow == nil else { return false }
+            guard let rate = format?.sampleRate, probeWindow == nil, foregroundProbe == nil else { return false }
+            if let foreground {
+                foregroundProbe = (pattern, foreground)
+                return true
+            }
             probeWindow = pattern.start..<pattern.end
             let source = DispatchSource.makeTimerSource(queue: captureQueue)
             let wait = max(0, Int((pattern.start - clockMS()).rounded(.up)))
@@ -251,6 +256,7 @@ final class BroadcastAudio {
 
     func endProbe() {
         captureQueue.sync {
+            foregroundProbe = nil
             probeTimer?.cancel()
             probeTimer = nil
             probeWindow = nil
@@ -258,7 +264,7 @@ final class BroadcastAudio {
     }
 
     private func distribute(_ captured: Double, _ rate: Double, _ samples: [Float], probe: UInt64 = 0, local: [Float]? = nil) {
-        if probe == 0 && probeWindow?.contains(captured) == true { return }
+        if local == nil && probeWindow?.contains(captured) == true { return }
         // A shared source timeline absorbs callback jitter without introducing packet gaps.
         let time = nextPacketTime.flatMap { abs($0 - captured) < 16 ? $0 : nil } ?? captured
         nextPacketTime = time + Double(samples.count / 2) * 1000 / rate
@@ -275,10 +281,28 @@ final class BroadcastAudio {
         }
         currentGain = gain
         let output = scaled(samples)
+        let normal = probe == 0 ? output : [Float](repeating: 0, count: samples.count)
         encoder?.append(output, at: time, probe: probe)
-        server.broadcast(probe == 0 ? output : [Float](repeating: 0, count: samples.count), rate: rate, at: deadline)
+        var localOutput = local.map(scaled) ?? output
+        if let (pattern, recipient) = foregroundProbe,
+           time < pattern.end, time + Double(samples.count / 2) * 1000 / rate > pattern.start {
+            // Insert test tones into the existing sample timeline without disturbing other streams.
+            var remote = output
+            for frame in 0..<(samples.count / 2) {
+                let instant = time + Double(frame) * 1000 / rate
+                guard instant >= pattern.start, instant < pattern.end else { continue }
+                let elapsed = instant - pattern.first
+                let mac = AcousticPattern.sample(elapsed: elapsed, receiver: false) * gain
+                let receiver = AcousticPattern.sample(elapsed: elapsed, receiver: true) * gain
+                localOutput[frame * 2] = mac; localOutput[frame * 2 + 1] = mac
+                remote[frame * 2] = receiver; remote[frame * 2 + 1] = receiver
+            }
+            server.broadcast(normal, rate: rate, at: deadline, foreground: recipient, probe: remote)
+        } else {
+            server.broadcast(normal, rate: rate, at: deadline)
+        }
         if monitor {
-            let monitored = local.map(scaled) ?? output
+            let monitored = localOutput
             playbackQueue.async { [weak self] in self?.play(monitored, at: deadline) }
         }
     }

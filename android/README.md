@@ -1,10 +1,10 @@
-# LanCast Android 0.2.2 预览版
+# LanCast Android 0.2.3 预览版
 
 安卓原生收听端，连接正在广播的 LanCast Mac。支持 Android 8.0 及以上、系统媒体通知和 ±200 毫秒的手动补偿。正值会让手机晚一点出声，点当前补偿值归零。
 
 ## 开始收听
 
-1. 从 [GitHub 发布页](https://github.com/Rain4416/LanCast/releases/tag/v0.3.5) 下载 Android APK 并安装。安卓可能会请你允许打开 APK 的文件管理器或浏览器安装应用。
+1. 从 [GitHub 发布页](https://github.com/Rain4416/LanCast/releases/tag/v0.3.10-preview.1) 下载 Android APK 并安装。安卓可能会请你允许打开 APK 的文件管理器或浏览器安装应用。
 2. 让手机和 Mac 连同一个 Wi-Fi，在 Mac 的 LanCast 选择「测试音」并开始广播。在二维码下方选数字 IP 地址，复制完整收听链接。
 3. 在安卓 LanCast 中粘贴链接，点「开始收听」。能听见间隔的测试音后，可以在 Mac 切换到「系统声音」。
 

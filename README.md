@@ -1,4 +1,4 @@
-# LanCast 0.3.5
+# LanCast 0.3.10 preview
 
 LanCast 是参考 [DormCast 的使用流程](https://github.com/DrivingGodJ/DormCast/blob/v0.9.0/docs/GUIDE.zh-CN.md) 独立实现的 Mac 广播端。Windows、安卓、iPhone 和 iPad 可同时通过网页收听，Mac 可加入本机同步播放。无需接收端 App，也不经云端转发。
 
@@ -6,7 +6,7 @@ LanCast 是参考 [DormCast 的使用流程](https://github.com/DrivingGodJ/Dorm
 
 iPhone、iPad 和 Android 也可使用原生接收端。加入房间后可在 App 内使用同样的专辑封面、主题取色、滚动歌词、曲目控制和总音量。
 
-- [下载 Android 和 iPhone / iPad 接收端](https://github.com/Rain4416/LanCast/releases/tag/v0.3.5)
+- [下载 Android 和 iPhone / iPad 接收端](https://github.com/Rain4416/LanCast/releases/tag/v0.3.10-preview.1)
 - [iPhone / iPad 安装说明](ios/README.md)
 - [Android 安装和构建说明](android/README.md)
 

@@ -25,12 +25,113 @@ function makeMarker(file) {
     writeFileSync(file, bytes);
 }
 
+async function checkForegroundJitter(browser, receiver) {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error));
+    await page.addInitScript(() => {
+        window.observed = { connections:0 };
+        window.WebSocket = class extends WebSocket {
+            set onmessage(handler) {
+                if (!new URL(this.url).pathname.endsWith('/stream')) { super.onmessage = handler; return; }
+                window.socket = this;
+                window.observed = { connections:window.observed.connections + 1, packets:0, sound:0, gaps:0, maxGap:0 };
+                let received = 0, timer;
+                const queue = [];
+                const pump = () => {
+                    timer = undefined;
+                    if (this.readyState !== WebSocket.OPEN) { queue.length = 0; return; }
+                    while (queue[0]?.due <= performance.now()) handler(queue.shift().event);
+                    if (queue.length) timer = setTimeout(pump, Math.max(1, queue[0].due - performance.now()));
+                };
+                super.onmessage = event => {
+                    const now = performance.now();
+                    const burst = ++received % 48 < 3;
+                    const due = now + 275 + (burst && received > 10 ? 20 : 0);
+                    queue.push({ event, due:Math.max(queue.at(-1)?.due ?? 0, due) });
+                    if (!timer) pump();
+                };
+            }
+        };
+        const start = AudioBufferSourceNode.prototype.start;
+        AudioBufferSourceNode.prototype.start = function (when, offset = 0) {
+            start.call(this, when, offset);
+            const observed = window.observed;
+            const gap = when - observed.end;
+            if (gap > 0.001) { observed.gaps++; observed.maxGap = Math.max(gap, observed.maxGap); }
+            observed.end = when + (this.buffer.duration - offset) / this.playbackRate.value;
+            observed.packets++;
+            if (this.buffer.getChannelData(0).some(sample => Math.abs(sample) > 0.05)) observed.sound++;
+        };
+    });
+    await page.goto(receiver.href);
+    await page.getByText('前台模式', { exact:true }).click();
+    await page.getByRole('button', { name:'开始收听' }).click();
+    await page.waitForFunction(() => window.observed.packets >= 155, null, { timeout:10000 });
+    const first = await page.evaluate(() => ({ ...window.observed, reserve:window.lancastAudio.outputCorrection }));
+    const late = Number(await page.locator('#late').textContent());
+    console.log('Foreground delayed delivery:', { ...first, late });
+    assert.ok(first.sound > 0 && first.reserve > 0 && first.reserve <= 120);
+    assert.equal(first.gaps, 0);
+    assert.equal(late, 0);
+    await page.evaluate(() => window.socket.close());
+    await page.waitForFunction(() => window.observed.connections === 2 && window.observed.packets >= 35);
+    assert.equal(await page.locator('#status').textContent(), '正在收听');
+    assert.equal(await page.locator('#late').textContent(), '0');
+    await page.getByRole('button', { name:'停止收听' }).click();
+    const stopped = await page.evaluate(() => window.observed.packets);
+    await page.waitForTimeout(350);
+    assert.equal(await page.evaluate(() => window.observed.packets), stopped);
+    assert.deepEqual(errors, []);
+}
+
+async function checkForegroundCalibration(browser, receiver) {
+    const windowsEdge = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36 Edg/148.0.0.0';
+    const devices = await Promise.all([browser.newPage({ userAgent:windowsEdge }), browser.newPage()]);
+    const errors = [];
+    await Promise.all(devices.map(async page => {
+        page.on('pageerror', error => errors.push(error));
+        await page.addInitScript(() => {
+            window.foregroundProbeFrames = 0;
+            const start = AudioBufferSourceNode.prototype.start;
+            AudioBufferSourceNode.prototype.start = function (...args) {
+                start.apply(this, args);
+                const samples = this.buffer.getChannelData(0);
+                if (samples.length < 200) return;
+                const power = frequency => {
+                    let a = 0, b = 0;
+                    const step = 2 * Math.PI * frequency / this.buffer.sampleRate;
+                    for (let i = 0; i < samples.length; i++) {
+                        a += samples[i] * Math.cos(i * step);
+                        b += samples[i] * Math.sin(i * step);
+                    }
+                    return Math.hypot(a, b) / samples.length;
+                };
+                if (power(1810) > 0.045 && power(880) < 0.03) window.foregroundProbeFrames++;
+            };
+        });
+        await page.goto(receiver.href);
+        await page.getByText('前台模式', { exact:true }).click();
+        await page.getByRole('button', { name:'开始收听' }).click();
+    }));
+    const [target, other] = devices;
+    await target.waitForFunction(() => window.lancastAudio.outputCorrection === -24 && window.foregroundProbeFrames >= 3);
+    await target.waitForTimeout(3200);
+    assert.equal(await target.locator('#adjust').isDisabled(), true);
+    assert.equal(await target.locator('#late').textContent(), '0');
+    assert.equal(await other.evaluate(() => window.foregroundProbeFrames), 0);
+    assert.equal(await other.evaluate(() => window.lancastAudio.outputCorrection), 0);
+    assert.deepEqual(errors, []);
+    console.log('Foreground calibration: correction and probe reached only the Windows Edge profile.');
+}
+
 async function run() {
     const executable = resolve(process.argv[2]);
     const useSystem = process.argv.includes('--system');
     const usePlayer = process.argv.includes('--player');
+    const useForegroundCalibration = process.argv.includes('--foreground-calibration');
     const host = spawn(executable, ['--self-test', ...(useSystem ? ['--system', '--monitor'] : []),
-        ...(usePlayer ? ['--demo-player'] : [])], {
+        ...(usePlayer ? ['--demo-player'] : []), ...(useForegroundCalibration ? ['--foreground-calibration-test'] : [])], {
         stdio: ['ignore', 'pipe', 'pipe'],
     });
     let monitorSignal = false;
@@ -54,6 +155,13 @@ async function run() {
         if (address) receiver.hostname = address.address;
         console.log('Network path:', address ? 'Mac LAN IPv4' : 'loopback');
         assert.equal((await fetch(new URL('/', receiver))).status, 404);
+        if (useForegroundCalibration || process.argv.includes('--foreground-jitter')) {
+            const browser = await chromium.launch({ executablePath:process.env.LANCAST_EDGE, args:['--mute-audio'] });
+            browsers.push(browser);
+            if (useForegroundCalibration) await checkForegroundCalibration(browser, receiver);
+            else await checkForegroundJitter(browser, receiver);
+            return;
+        }
         const configs = [
             ['Chromium desktop', chromium, { viewport: { width: 1366, height: 768 } }],
             ['Chromium Android profile', chromium, devices['Pixel 7']],

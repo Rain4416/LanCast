@@ -20,7 +20,7 @@ import UIKit
     @State private var showSettings = false
     #if DEBUG
     @State private var didTryTestRoom = false
-    @State private var diagnostics: PlaybackDiagnostics?
+    @State private var diagnostics: PlaybackDiagnostics? = PlaybackDiagnostics()
     #endif
 
     var body: some View {
@@ -121,14 +121,12 @@ import UIKit
         status = "正在连接"
         listening = Task {
             defer { listening = nil }
-            var observeAudio: (@Sendable () -> Void)?
-            var observePacket: ((Data) -> Void)?
+            var observePacket: (@Sendable () -> Void)?
             var observeGaps: (@Sendable (AudioTimeline.RenderGaps) -> Void)?
             #if DEBUG
             let diagnostics = diagnostics
             if let diagnostics {
-                observeAudio = { diagnostics.renderedSignal() }
-                observePacket = { _ in diagnostics.receivedPacket() }
+                observePacket = { diagnostics.receivedPacket() }
                 observeGaps = { diagnostics.renderedGaps($0) }
             }
             let meter = Task {
@@ -147,7 +145,7 @@ import UIKit
                     #if DEBUG
                     diagnostics?.write("reconnecting")
                     #endif
-                }, verify: observePacket, checkOutput: observeAudio, checkGaps: observeGaps)
+                }, received: observePacket, checkGaps: observeGaps)
             }
             catch {
                 #if DEBUG
@@ -254,19 +252,14 @@ private final class PlaybackDiagnostics: @unchecked Sendable {
     private var callbacks = 0
     private var missing = 0
     private var busy = 0
-    @MainActor private var packets = 0
+    private var packets = 0
     @MainActor private var lines: [String] = []
 
-    @MainActor func receivedPacket() { packets += 1 }
-
-    func renderedSignal() {
-        guard lock.try() else { return }
-        callbacks += 1
-        lock.unlock()
-    }
+    func receivedPacket() { lock.withLock { packets += 1 } }
 
     func renderedGaps(_ gaps: AudioTimeline.RenderGaps) {
         guard lock.try() else { return }
+        callbacks += 1
         missing += gaps.missing
         busy += gaps.busy
         lock.unlock()
@@ -282,7 +275,7 @@ private final class PlaybackDiagnostics: @unchecked Sendable {
     }
 
     @MainActor func write(_ phase: String) {
-        let (count, missing, busy) = lock.withLock { (callbacks, self.missing, self.busy) }
+        let (count, missing, busy, packets) = lock.withLock { (callbacks, self.missing, self.busy, self.packets) }
         lines.append("\(Int(localSeconds() * 1_000)) \(phase) \(count) \(packets) \(missing) \(busy)")
         if lines.count > 120 { lines.removeFirst() }
         let destination = URL.cachesDirectory.appendingPathComponent("lancast-test-audio.txt")

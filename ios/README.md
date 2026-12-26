@@ -1,10 +1,10 @@
-# LanCast iPhone / iPad 1.1.2 预览版
+# LanCast iPhone / iPad 1.1.7 预览版
 
 接收端连接 LanCast 的收听链接，使用 Mac 下发的音频和播放时间戳。它定期校时并平滑修正偏差，短时断线后会尝试重连，恢复后跟随当前广播进度。出声补偿可在接收端以 1 ms 为单位调整，正值让该设备晚出声。
 
 ## 安装调试版
 
-1. 从 [GitHub 发布页](https://github.com/Rain4416/LanCast/releases/tag/v0.3.5) 下载 iPhone / iPad 源码 ZIP 并解压，用 Xcode 打开 `LanCastReceiver.xcodeproj`。
+1. 从 [GitHub 发布页](https://github.com/Rain4416/LanCast/releases/tag/v0.3.10-preview.1) 下载 iPhone / iPad 源码 ZIP 并解压，用 Xcode 打开 `LanCastReceiver.xcodeproj`。
 2. 在 Signing & Capabilities 选择自己的签名团队。连接运行 iOS/iPadOS 17 或更新版本的设备，选中设备后点击运行。
 3. 让 Mac 和接收设备加入同一局域网。在 Mac 开始广播，把显示的收听链接粘贴到接收端，点「开始收听」并允许本地网络访问。
 

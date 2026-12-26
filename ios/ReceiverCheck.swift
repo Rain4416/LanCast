@@ -15,10 +15,30 @@ private final class RenderCheck: @unchecked Sendable {
         try testRoomLink()
         try testTimeline()
         try testShortGap()
+        try testSharedBuffer()
+        try testMissingHostTimestamp()
         if CommandLine.arguments.count > 1 {
             guard let room = readLine(), let link = ReceiverLink(room) else { throw CheckError.condition("Missing room URL") }
+            try await testTransition(link)
             try await testStream(link, play: CommandLine.arguments.contains("--play"))
         }
+    }
+
+    @MainActor static func testTransition(_ link: ReceiverLink) async throws {
+        let receiver = Receiver()
+        let packets = DispatchSemaphore(value: 0)
+        let task = Task {
+            try await receiver.listen(link, play: false, received: { packets.signal() })
+        }
+        try await Task.sleep(for: .seconds(1))
+        while packets.wait(timeout: .now()) == .success {}
+        let end = DispatchTime.now() + .milliseconds(600)
+        var count = 0
+        while packets.wait(timeout: end) == .success { count += 1 }
+        task.cancel()
+        _ = await task.result
+        guard count >= 20 else { throw CheckError.condition("Stream stalled during UI transition") }
+        print("Packets accepted during 600 ms main actor stall:", count)
     }
 
     static func testRoomLink() throws {
@@ -143,6 +163,67 @@ private final class RenderCheck: @unchecked Sendable {
         }
         print("Largest sample jump around a missing packet: \(biggestStep)")
         guard biggestStep < 0.03 else { throw CheckError.condition("Audible discontinuity across a missing packet") }
+    }
+
+    static func testSharedBuffer() throws {
+        for delay in [250, 1100] {
+            let timeline = AudioTimeline()
+            let output = AudioTimeline.Output()
+            var left = [Float](repeating: 0, count: 480)
+            var right = left
+            var missing = 0
+            var sent = 0
+            for now in stride(from: 0, to: 5000, by: 10) {
+                if !(1500..<2400).contains(now) {
+                    while sent <= now {
+                        timeline.insert(packet(at: Double(sent + delay) / 1000, count: 480), receivedAt: Double(now) / 1000)
+                        sent += 10
+                    }
+                }
+                if now < delay { continue }
+                let gaps = left.withUnsafeMutableBufferPointer { a in
+                    right.withUnsafeMutableBufferPointer { b in
+                        timeline.render(at: Double(now) / 1000 + 0.25 / 48000, outputRate: 48000,
+                                        left: a.baseAddress!, right: b.baseAddress!, count: a.count, output: output)
+                    }
+                }
+                missing += gaps.missing
+            }
+            print("Shared buffer", delay, "ms, 900 ms delivery stall, missing ms:", missing / 48)
+            guard missing == (delay == 250 ? 650 * 48 : 0) else { throw CheckError.condition("Shared buffer") }
+        }
+    }
+
+    static func testMissingHostTimestamp() throws {
+        let timeline = AudioTimeline()
+        let output = AudioTimeline.Output()
+        let start = 50.25
+        let rate = 48_000.0
+        guard timeline.insert(packet(at: start), receivedAt: start - 0.25) else {
+            throw CheckError.condition("Timestamp fixture was not accepted")
+        }
+        var left = [Float](repeating: 0, count: 240)
+        var right = left
+        func render(hostTime: Double, frame: Double) -> AudioTimeline.RenderGaps {
+            left.withUnsafeMutableBufferPointer { a in
+                right.withUnsafeMutableBufferPointer { b in
+                    timeline.render(at: hostTime, outputRate: rate, left: a.baseAddress!, right: b.baseAddress!,
+                                    count: a.count, output: output, sampleTime: frame)
+                }
+            }
+        }
+        _ = render(hostTime: start + 0.25 / rate, frame: 12_000)
+        let gaps = render(hostTime: .nan, frame: 12_240)
+        guard gaps.missing == 0, abs(left[100] - 0.35025) < 0.0001 else {
+            throw CheckError.condition("Audio dropped even though only the host timestamp was missing")
+        }
+        let stale = render(hostTime: .nan, frame: 48_000)
+        _ = render(hostTime: start + 0.25 / rate, frame: 12_000)
+        let reset = render(hostTime: .nan, frame: 9_000)
+        guard stale.missing == 240, reset.missing == 240 else {
+            throw CheckError.condition("A stale timestamp anchor must not be reused")
+        }
+        print("Short host timestamp gaps preserve scheduled audio")
     }
 
     @MainActor static func testStream(_ link: ReceiverLink, play: Bool) async throws {

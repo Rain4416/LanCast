@@ -25,6 +25,7 @@ public final class PlaybackService extends Service {
     static final String STOP = "com.lancast.receiver.STOP";
     private static final String CHANNEL = "listening";
     private static final int RATE = 48000;
+    private static final int OUTPUT_BUFFER_MS = 60;
     private static final AudioAttributes ATTRIBUTES = new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
     static volatile boolean active;
@@ -111,9 +112,9 @@ public final class PlaybackService extends Service {
                     .setAudioFormat(new AudioFormat.Builder().setSampleRate(RATE)
                             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                             .setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
-                    .setBufferSizeInBytes(Math.max(min, RATE * 8 / 50))
+                    .setBufferSizeInBytes(Math.max(min, RATE * OUTPUT_BUFFER_MS / 1000 * 2 * Float.BYTES))
                     .setTransferMode(AudioTrack.MODE_STREAM)
-                    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build();
+                    .build();
             if (run != generation) return;
             track.play();
             float[] block = new float[RATE / 100 * 2];

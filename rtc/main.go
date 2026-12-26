@@ -484,8 +484,16 @@ func (r *relay) run() {
 			now := float64(C.hostMilliseconds())
 			slot := int64(now / frameMS)
 			if slot > last {
-				queued = r.deliver(slot, queued[:0])
-				clear(queued)
+				// The timer can wake late under macOS scheduling. Emit every missed
+				// 5 ms slot so RTP sequence numbers and receiver timelines stay continuous.
+				start := last + 1
+				if last < 0 || slot-start > int64(historyLen) {
+					start = slot - int64(historyLen) + 1
+				}
+				for current := start; current <= slot; current++ {
+					queued = r.deliver(current, queued[:0])
+					clear(queued)
+				}
 				last = slot
 			}
 			wait := float64((slot+1)*frameMS) + 0.5 - float64(C.hostMilliseconds())

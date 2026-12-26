@@ -8,6 +8,7 @@ struct LiveDevice: Decodable, Identifiable, Equatable {
     let ready: Bool
     let acoustic: Bool
     let route: Double?
+    let foreground: Bool?
     var code: String { String(device.suffix(6)).uppercased() }
 }
 
@@ -102,7 +103,9 @@ final class LiveEncoder {
 
     func append(_ samples: [Float], at time: Double, probe: UInt64 = 0) {
         lock.lock()
-        guard pending < 16 else { lock.unlock(); return }
+        // Never drop a shared capture frame because the encoder briefly falls behind.
+        // A short queue absorbs macOS scheduling bursts without creating a gap for every receiver.
+        guard pending < 128 else { lock.unlock(); return }
         pending += 1
         lock.unlock()
         queue.async { [weak self] in
@@ -115,7 +118,11 @@ final class LiveEncoder {
     private func encode(_ samples: [Float], at time: Double, probe: UInt64) {
         guard let channels = pcm.floatChannelData else { return }
         let frames = samples.count / 2
-        if probe != probeID || (expectedTime.map { abs($0 - time) > 3 } ?? false) {
+        // Capture callbacks can arrive with small timestamp jitter. The capture
+        // timeline is already normalized by BroadcastAudio, so resetting the
+        // Opus converter here would discard the partially filled frame and
+        // create a shared audible gap on every receiver.
+        if probe != probeID {
             converter.reset()
             fill = 0; phase = 0
         }

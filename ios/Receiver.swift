@@ -59,6 +59,7 @@ func localSeconds() -> Double { AVAudioTime.seconds(forHostTime: mach_absolute_t
 
     func listen(_ link: ReceiverLink, play: Bool = true, onReady: () -> Void = {}, onReconnecting: () -> Void = {},
                 verify: ((Data) -> Void)? = nil, muteOutput: Bool = false,
+                received: (@Sendable () -> Void)? = nil,
                 checkOutput: (@Sendable () -> Void)? = nil,
                 checkGaps: (@Sendable (AudioTimeline.RenderGaps) -> Void)? = nil) async throws {
         timeline.reset()
@@ -83,17 +84,11 @@ func localSeconds() -> Double { AVAudioTime.seconds(forHostTime: mach_absolute_t
         var retry = 0
         while !Task.isCancelled {
             do {
-                var ready = false
-                try await receiveStream(link.stream) { packet in
-                    guard timeline.insert(packet, receivedAt: localSeconds()) else { return }
-                    if !ready {
-                        ready = true
-                        receivedAudio = true
-                        retry = 0
-                        onReady()
-                    }
-                    verify?(packet)
-                }
+                try await Self.receiveStream(session, link.stream, timeline: timeline, onReady: {
+                    receivedAudio = true
+                    retry = 0
+                    onReady()
+                }, received: received, verify: verify)
             } catch {
                 try Task.checkCancellation()
                 guard receivedAudio, retry < retryDelays.count else { throw error }
@@ -105,15 +100,29 @@ func localSeconds() -> Double { AVAudioTime.seconds(forHostTime: mach_absolute_t
         }
     }
 
-    private func receiveStream(_ url: URL, onPacket: (Data) -> Void) async throws {
-        let socket = session.webSocketTask(with: url)
+    // Keep steady-state packet delivery independent of scene transitions on the main actor.
+    nonisolated private static func receiveStream(_ session: URLSession, _ url: URL, timeline: AudioTimeline,
+                                                 onReady: @MainActor () -> Void,
+                                                 received: (@Sendable () -> Void)?,
+                                                 verify: (@MainActor (Data) -> Void)?) async throws {
+        var ready = false
+        var request = URLRequest(url: url)
+        request.networkServiceType = .responsiveAV
+        let socket = session.webSocketTask(with: request)
+        socket.priority = URLSessionTask.highPriority
         socket.maximumMessageSize = 200_000
         defer { socket.cancel(with: .normalClosure, reason: nil) }
         socket.resume()
         try await withTaskCancellationHandler {
             while !Task.isCancelled {
                 guard case .data(let packet) = try await socket.receive() else { continue }
-                onPacket(packet)
+                guard !Task.isCancelled, timeline.insert(packet, receivedAt: localSeconds()) else { continue }
+                received?()
+                if !ready {
+                    ready = true
+                    await onReady()
+                }
+                if let verify { await verify(packet) }
             }
         } onCancel: {
             socket.cancel(with: .normalClosure, reason: nil)
@@ -154,7 +163,7 @@ func localSeconds() -> Double { AVAudioTime.seconds(forHostTime: mach_absolute_t
         #if os(iOS)
         let audio = AVAudioSession.sharedInstance()
         try audio.setCategory(.playback, mode: .default)
-        try audio.setPreferredIOBufferDuration(0.005)
+        try audio.setPreferredIOBufferDuration(0.020)
         try audio.setActive(true)
         #endif
         let engine = AVAudioEngine()
@@ -169,9 +178,11 @@ func localSeconds() -> Double { AVAudioTime.seconds(forHostTime: mach_absolute_t
             guard output.count == 2, let left = output[0].mData, let right = output[1].mData else { return kAudio_ParamError }
             let stamp = timestamp.pointee
             let time = stamp.mFlags.contains(.hostTimeValid) ? AVAudioTime.seconds(forHostTime: stamp.mHostTime) + latency : .nan
+            let sampleTime = stamp.mFlags.contains(.sampleTimeValid) ? stamp.mSampleTime : .nan
             let gaps = timeline.render(at: time, outputRate: rate, left: left.assumingMemoryBound(to: Float.self),
-                                       right: right.assumingMemoryBound(to: Float.self), count: Int(count), output: outputState)
-            if gaps.missing > 0 || gaps.busy > 0 { checkGaps?(gaps) }
+                                       right: right.assumingMemoryBound(to: Float.self), count: Int(count),
+                                       output: outputState, sampleTime: sampleTime)
+            checkGaps?(gaps)
             return noErr
         }
         engine.attach(source)

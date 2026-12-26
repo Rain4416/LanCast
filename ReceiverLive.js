@@ -17,12 +17,16 @@ const userAgent = navigator.userAgent;
 const label = /iPad/.test(userAgent) || (/Mac/.test(userAgent) && navigator.maxTouchPoints > 1) ? 'iPad' :
     /iPhone|iPod/.test(userAgent) ? 'iPhone' : /Android/.test(userAgent) ? 'Android' :
     /Windows/.test(userAgent) ? 'Windows' : /Mac/.test(userAgent) ? 'Mac' : '';
+const foregroundCalibration = label === 'Windows' && /\bEdg\//.test(userAgent) && !!device;
 audioUI('device-code').textContent = device ? device.slice(-6).toUpperCase() : '--';
 let active;
 let knownClockOffset = null;
+const syncLead = 0.006;
+const syncRecoveryLead = 0.032;
+const syncReserveLimit = 0.120;
 window.lancastAudio = {
     get clockOffset() { return knownClockOffset; },
-    get outputCorrection() { return active?.kind === 'sync' ? Number(adjust.value) : 0; },
+    get outputCorrection() { return active?.kind === 'sync' ? foregroundCorrection(active) + (active.reserve ?? 0) * 1000 : 0; },
     get outputDelay() { return active?.kind === 'live' ? active.report?.delay ?? null : null; },
     updateMetadata
 };
@@ -45,7 +49,10 @@ showAdjustment();
 adjust.addEventListener('input', showAdjustment);
 adjust.addEventListener('change', () => {
     try { localStorage.setItem('lancast-adjust', adjust.value); } catch {}
-    if (active?.kind === 'sync') resetSchedule(active);
+    if (active?.kind === 'sync') {
+        active.reserve = 0;
+        resetSchedule(active);
+    }
     if (active?.kind === 'live') sendTiming(active);
 });
 
@@ -64,6 +71,42 @@ function resetSchedule(session) {
     for (const source of session.sources) source.stop();
     session.sources.clear();
     session.next = 0;
+    session.packetEnd = undefined;
+}
+
+function foregroundCorrection(session) { return session.acousticCorrection ?? Number(adjust.value); }
+
+function applyForegroundCorrection(session, message) {
+    let command;
+    try { command = JSON.parse(message); } catch { return; }
+    const value = command?.correction;
+    if (value !== null && (!Number.isFinite(value) || Math.abs(value) > 150)) return;
+    session.alignmentRevision = command.revision;
+    session.reportedUnstable = false;
+    const previous = foregroundCorrection(session);
+    session.acousticCorrection = value;
+    if (foregroundCorrection(session) !== previous || (value !== null && session.reserve > 0)) {
+        session.reserve = 0;
+        resetSchedule(session);
+    }
+    adjust.disabled = value !== null;
+    showForegroundAlignment(session);
+}
+
+function reportForegroundUnstable(session) {
+    if (session.acousticCorrection == null || !session.alignmentRevision || session.reportedUnstable) return;
+    const revision = session.alignmentRevision;
+    session.reportedUnstable = true;
+    jsonPost('foreground/unstable', revision, { signal:session.cancel.signal }).then(response => {
+        if (!response.ok) throw Error('Stability report failed');
+    }).catch(() => {
+        if (session.alignmentRevision === revision) session.reportedUnstable = false;
+    });
+}
+
+function showForegroundAlignment(session) {
+    audioUI('acoustic-state').textContent = session.acousticCorrection == null ? '未实测' :
+        session.reserve > 0 ? '正在防卡顿 · 同步可能有偏差' : '正在应用出声补偿';
 }
 
 async function measure(session, count) {
@@ -93,30 +136,53 @@ function schedule(session, bytes) {
     if (active !== session || bytes.byteLength < 24 || (bytes.byteLength - 16) % 8) return;
     const view = new DataView(bytes);
     const rate = view.getFloat64(8, true);
-    const deadline = view.getFloat64(0, true) - session.offset + Number(adjust.value);
+    const senderTime = view.getFloat64(0, true);
+    const deadline = senderTime - session.offset + foregroundCorrection(session);
     const audio = session.audio;
-    if (!Number.isFinite(deadline) || rate < 8000 || rate > 192000 || audio.state !== 'running') return;
+    if (!Number.isFinite(deadline) || !Number.isFinite(rate) || rate < 8000 || rate > 192000 || audio.state !== 'running') return;
     const stamp = audio.getOutputTimestamp?.();
     const now = performance.now();
-    const time = stamp?.performanceTime > 0 && Math.abs(now - stamp.performanceTime) < 500
+    const current = audio.currentTime;
+    const nominal = stamp?.performanceTime > 0 && Math.abs(now - stamp.performanceTime) < 500
         ? stamp.contextTime + (deadline - stamp.performanceTime) / 1000
-        : audio.currentTime + (deadline - now) / 1000 - ((audio.outputLatency || 0) + (audio.baseLatency || 0));
-    if (time < audio.currentTime + 0.006) {
-        late.textContent = String(++session.late);
-        return;
-    }
-    if (time > audio.currentTime + 2) return;
+        : current + (deadline - now) / 1000 - ((audio.outputLatency || 0) + (audio.baseLatency || 0));
+    if (!Number.isFinite(nominal) || nominal > current + 2) return;
     const pcm = new Float32Array(bytes, 16);
     const frames = pcm.length / 2;
+    const duration = frames / rate;
+    const safe = current + syncLead;
+    const next = session.next || 0;
+    let reserve = session.reserve ?? 0;
+    let time = nominal + reserve;
+    const continuous = next >= safe && Math.abs(senderTime - session.packetEnd) <= 2;
+    const earliest = Math.max(safe, next);
+    if (!continuous && next < safe && time + duration - 1 / rate < earliest &&
+        nominal + syncReserveLimit + duration - 1 / rate >= earliest) {
+        // Rebuffer only after the queue runs dry. Don't interrupt audio already scheduled.
+        reserve = Math.min(syncReserveLimit, earliest - nominal + syncRecoveryLead);
+        time = nominal + reserve;
+    }
+    const skipped = continuous ? 0 : Math.max(0, Math.ceil((earliest - time) * rate));
+    if (skipped >= frames) {
+        late.textContent = String(++session.late);
+        reportForegroundUnstable(session);
+        return;
+    }
     const buffer = audio.createBuffer(2, frames, rate);
     const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
-    for (let i = 0; i < frames; i++) {
+    for (let i = skipped; i < frames; i++) {
         left[i] = pcm[i * 2];
         right[i] = pcm[i * 2 + 1];
     }
-    const duration = frames / rate;
-    const continuous = session.next > audio.currentTime + 0.006 && Math.abs(session.next - time) < 0.035;
-    const start = continuous ? session.next : Math.max(time, session.next || 0);
+    if (skipped || (next > 0 && !continuous)) {
+        const fade = Math.min(frames - skipped, Math.round(rate * 0.002));
+        for (let i = 0; i < fade; i++) {
+            left[skipped + i] *= i / fade;
+            right[skipped + i] *= i / fade;
+        }
+    }
+    const offset = skipped / rate;
+    const start = continuous ? next : Math.max(earliest, time + offset);
     const speed = continuous ? 1 + Math.max(-0.005, Math.min(0.005, (start - time) * 2)) : 1;
     const source = audio.createBufferSource();
     source.buffer = buffer;
@@ -124,8 +190,14 @@ function schedule(session, bytes) {
     source.connect(audio.destination);
     session.sources.add(source);
     source.onended = () => session.sources.delete(source);
-    source.start(start);
-    session.next = start + duration / speed;
+    source.start(start, offset);
+    session.next = start + (duration - offset) / speed;
+    session.packetEnd = senderTime + duration * 1000;
+    if (reserve !== session.reserve) {
+        session.reserve = reserve;
+        if (foregroundCalibration) showForegroundAlignment(session);
+    }
+    if (reserve > 0 || skipped > 0 || (next > 0 && start - next > 0.003)) reportForegroundUnstable(session);
     if (++session.played === 1) status.textContent = '正在收听';
 }
 
@@ -144,6 +216,7 @@ async function connectSync(session) {
         await measure(session, 9);
         if (active !== session) return;
         const socketURL = new URL('stream', location.href);
+        if (foregroundCalibration) socketURL.searchParams.set('foreground', device);
         socketURL.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
         const socket = new WebSocket(socketURL);
         session.socket = socket;
@@ -151,7 +224,8 @@ async function connectSync(session) {
         socket.binaryType = 'arraybuffer';
         socket.onopen = () => { if (active === session) status.textContent = '已连接，等待广播'; };
         socket.onmessage = event => {
-            if (active !== session) return;
+            if (active !== session || session.socket !== socket) return;
+            if (typeof event.data === 'string') { applyForegroundCorrection(session, event.data); return; }
             session.lastPacket = performance.now();
             session.retry = 0;
             schedule(session, event.data);
@@ -436,7 +510,8 @@ function updateModeDiagnostics() {
     const sync = foreground.checked;
     audioUI('buffered-label').textContent = sync ? '预计播放余量' : '预计播放延迟';
     for (const id of ['late', 'late-label']) audioUI(id).hidden = !sync;
-    for (const id of ['sync-delta', 'sync-delta-label', 'acoustic-state', 'acoustic-state-label']) audioUI(id).hidden = sync;
+    for (const id of ['sync-delta', 'sync-delta-label']) audioUI(id).hidden = sync;
+    for (const id of ['acoustic-state', 'acoustic-state-label']) audioUI(id).hidden = sync && !foregroundCalibration;
 }
 
 async function startListening() {
